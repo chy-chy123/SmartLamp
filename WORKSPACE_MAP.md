@@ -60,7 +60,10 @@ SmartLamp/
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
 | `docs/V2_硬件架构与完整BOM清单.md` | v2.0 零基础完整硬件架构、双色温+BH1750+雷达+编码器+OLED 采购 BOM、STM32F407 引脚冻结总表与电源红线 | **v2.0 唯一硬件基准** | 朱鸢兄 |
+| `docs/V2_终极采购清单与可行性验算.md` | 含 2020 铝型材灯架+30mm 铝灯槽 COB 无颗粒光源、全链路电学/电流/发热/防翻倒数学验算、精准开票下单关键词与零烧板 4 步上电 SOP | **v2.0 实操采购圣经** | 朱鸢兄 |
+| `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层集成转接底板 PCB 物理孔位冻结、分区布局、嘉立创封装库与 16 组完整电气网络表（供队友 A 画板打样） | **v2.0 进阶 PCB 规范** | 朱鸢兄 / 队友 A |
 | `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` 串口帧协议、防误触手势状态机、PID 恒照度算法与 Web REST/SSE 契约 | **v2.0 唯一协议基准** | 朱鸢兄 |
+| `docs/V2_项目总作战计划书与团队分工.md` | SmartLamp v2.0 落地总作战计划书：第一棒重构规格工单、可开票硬件/仪器采购清单、线下 4 人团队分工与核心学习路线 | **v2.0 现行作战总纲** | 朱鸢兄 |
 | `docs/superpowers/specs/2026-12-01-smartlamp-wave1-design.md` | SmartLamp v2.0 第一阶段模块化设计记录 | **已记录** | `assistant` |
 | `docs/superpowers/plans/2026-12-01-smartlamp-wave1.md` | 第一阶段任务顺序与验收计划 | **已记录** | `assistant` |
 | `docs/TASK_BOARD.md` | 团队任务看板与发给 DSH / Codex / WorkBuddy 的可执行标准工单 | **v2.0 现行看板** | 朱鸢兄 |
@@ -114,9 +117,9 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `config/smartlamp_config.example.json` | 本地配置示例（ESP32 URL、报警冷却、PushPlus/Server酱密钥字段） | 模板有效 | Codex / DSH |
 | `config/README.md` | 本地配置文件与环境变量优先级说明 | 有效 | - |
-| `hardware/openscad/smartlamp_enclosure.scad` | v1.0 参数化外壳源码（单文件合体导出，实测需按真实器件拆件重做） | 待后续按真实 BOM 改版 | 待定 |
-| `hardware/openscad/smartlamp_enclosure.stl` | 上述 `.scad` 导出的整件 STL 模型 | 历史模型 | - |
-| `hardware/openscad/README.md` | OpenSCAD 外壳打印说明 | 历史文档 | - |
+| `hardware/3d_viewer/index.html`、`style.css`、`app.js` | **v2.0 1:1 真实物理结构与接线 Three.js 3D 交互拆解页面**（含离线 `vendor/three.min.js`，支持爆炸拆解、透视、双主题、通电调光/PID 模拟与 6 步装机引导） | **v2.0 现行装机图谱** | 朱鸢兄 |
+| `hardware/openscad/smartlamp_v2_enclosure.scad`、`export_stl.ps1`、`stl/*.stl` | **v2.0 分件可 3D 打印参数化实体外壳模型**（默认 `146×116×40mm` 集成 PCB 紧凑版，可切换 `210×150×58mm` 散装版；拆分为底座下壳/免支撑顶盖/2020 铝臂加强法兰 3 个闭合 STL） | **v2.0 现行实体模型** | 朱鸢兄 / 队友 A |
+| `hardware/openscad/README.md` | OpenSCAD 分件参数说明、一键导出脚本与嘉立创树脂/尼龙 3D 打印工艺指南 | **v2.0 现行文档** | 朱鸢兄 |
 | `scripts/check_project.py` | 检查冻结文档/backend/前端 JS、编译 app/backend 并枚举串口 | **v2.0 已更新** | DSH |
 | `tests/test_protocol.py` | v2 CMD/ACK/ERR/TEL 帧与越界测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
