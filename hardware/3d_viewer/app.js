@@ -1175,6 +1175,92 @@
     regPin(g, "wagognd.P5", 8.56, FLOOR_Y + 0.55, 2.0);
   })();
 
+  // === 5.10b 外置 12V 3A 桌面电源适配器 + DC 5.5×2.1 公插头线（一目了然供电来源！） ===
+  (function buildExternalAdapter() {
+    const g = new THREE.Group();
+
+    // 12V 3A 黑色桌面电源砖（位于底座右后方桌面）
+    const brickTex = makeCanvasTexture(256, 160, (ctx, w, h) => {
+      ctx.fillStyle = "#181c23";
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#475569";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(10, 10, w - 20, h - 20);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 24px Consolas";
+      ctx.fillText("DC 12V 3A", 42, 62);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "16px Consolas";
+      ctx.fillText("36W 安全低压适配器", 36, 98);
+      ctx.fillText("INPUT: 220V~ 50Hz", 36, 128);
+    }).tex;
+
+    const brick = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 2.6, 3.6),
+      [
+        blackPlasticMat, blackPlasticMat,
+        new THREE.MeshStandardMaterial({ map: brickTex, roughness: 0.45 }),
+        blackPlasticMat, blackPlasticMat, blackPlasticMat,
+      ]
+    );
+    brick.position.set(17.8, 1.3, 3.2);
+    g.add(brick);
+
+    // 适配器绿色通电指示灯
+    const pwrDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 12, 12),
+      new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.8 })
+    );
+    pwrDot.position.set(15.6, 2.64, 2.2);
+    g.add(pwrDot);
+
+    // 220V 侧尾部梅花/品字电源线示意（向右后延伸）
+    const acCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(20.6, 1.2, 3.2),
+      new THREE.Vector3(23.5, 0.8, 4.0),
+      new THREE.Vector3(26.5, 0.25, 5.5),
+    ]);
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(acCurve, 18, 0.22, 8, false), blackPlasticMat));
+
+    // DC 12V 低压输出黑线 -> 弯折插入底座右侧壁 DC 母座 (x=10.68, y=2.0, z=-3.2)
+    const dcCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(15.0, 1.2, 3.2),
+      new THREE.Vector3(13.6, 0.6, 1.8),
+      new THREE.Vector3(13.2, 1.4, -2.0),
+      new THREE.Vector3(11.9, 2.0, -3.2),
+    ]);
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(dcCurve, 28, 0.16, 8, false), blackPlasticMat));
+
+    // DC 5.5×2.1 圆形公插头（黄色绝缘环 + 黑色握柄）
+    const plugGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.42, 1.5, 16), blackPlasticMat);
+    plugGrip.rotation.z = Math.PI / 2;
+    plugGrip.position.set(11.5, 2.0, -3.2);
+    const plugTip = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.45, 16), yellowJumperMat);
+    plugTip.rotation.z = Math.PI / 2;
+    plugTip.position.set(10.85, 2.0, -3.2);
+    g.add(plugGrip, plugTip);
+
+    registerPart(
+      {
+        id: "power_adapter",
+        name: "外置 12V 3A 桌面电源适配器",
+        shortLabel: "12V 3A 电源",
+        pinHint: "外置插排 · 安全低压",
+        group: "power",
+        groupName: "电源与驱动",
+        model: "品牌 12V 3A (36W) DC 5.5×2.1 电源适配器（带 3C 认证）",
+        dims: "外置电源砖 88 × 46 × 30 mm（插宿舍插排，圆头直插底座右侧）",
+        pins: "DC 5.5×2.1 公头（内正外负）直接插入底座右侧壁 DC 母座",
+        voltage: "输入 220V 市电 → 安全隔离输出 12V 3A 直流",
+        price: "¥20（京东自营）",
+        tip: "绝对不把 220V 高压电源放进台灯盒子里！外置适配器插墙上，进台灯的只有 12V 安全低压，手摸都不触电。",
+      },
+      g,
+      [5.5, 0, 2.5],
+      [17.8, 3.6, 3.2]
+    );
+  })();
+
   // === 5.11 HLK-LD2410C 24GHz 毫米波雷达（真实 16×22mm 竖板！5针：5V/GND/OUT/TX/RX） ===
   (function buildRadar() {
     const g = new THREE.Group();
@@ -2250,7 +2336,7 @@
     {
       title: "第 1 步 / 6：底座配重、12V 电源口与 5V 降压测压",
       desc: "先锁紧 450g 配重钢块与 12V DC 母座，接通 INA219 → WAGO-12V+ → MP1584EN（导线 #01~#08）。通 12V 后先拿万用表测 MP1584 输出确认为 5.0V±0.1V！",
-      parts: ["base_box", "counterweight", "power_hub", "buck_5v", "ina219", "mini_bb"],
+      parts: ["base_box", "counterweight", "power_adapter", "power_hub", "buck_5v", "ina219", "mini_bb"],
       wire: "pwr12",
       explode: 0,
       cam: [[19, 20, 15], [4, 2, -1]],
