@@ -15,7 +15,7 @@ SmartLamp/
 ├── AGENTS.md                        # 多 Agent 协同军规、八荣八耻、三分支流水线与文件领地红线（必读）
 ├── WORKSPACE_MAP.md                 # 本文件：工作区目录层级与全文件功能地图
 ├── HANDOFF_WAVE1.md                 # v2.0 第一阶段实测结果与前后端复核交接清单
-├── README.md                        # v1.0 旧版项目运行说明（待随 v2.0 完工后同步）
+├── README.md                        # v2.0 项目总览、快速启动与全套测试说明
 ├── requirements.txt                 # PC 端运行及测试依赖（flask, opencv-python, mediapipe, numpy, pyserial, pytest）
 ├── pytest.ini                       # pytest 根路径与 tests/ 发现配置
 ├── app.py                           # ≤250 行 Flask 工厂入口，组装 backend 服务
@@ -51,7 +51,7 @@ SmartLamp/
 | `requirements.txt` | PC 端依赖：`flask`、`opencv-python`、`mediapipe`、`numpy`、`pyserial`、`pytest` | **已更新** | `assistant` / `backend` |
 | `pytest.ini`、`tests/_smartlamp_test_path.py` | pytest 测试发现与本地隔离 Python 的项目路径引导 | **已配置** | `assistant` |
 | `HANDOFF_WAVE1.md` | 第一阶段改动清单、真实验证命令/输出及前后端复核待办 | **已交接** | `assistant` |
-| `README.md` | v1.0 原型启动命令与说明（引用旧版 MicroPython 流程） | 待后续同步更新 | `assistant` |
+| `README.md` | v2.0 系统分层架构、快速启动、Python/C99 单元测试与安全红线说明 | **v2.0 已同步** | 朱鸢兄 |
 | `smartlamp.log` / `smartlamp.err.log` | 历史运行控制台输出（日志显示旧版握拳频繁误报问题） | **已纳入 `.gitignore`** | 本地忽略 |
 | `附件2：...申报书.pdf` / `附件4：...中期检查表.pdf` | 原始大学生创新训练项目申报与中期材料（含敏感信息，仅本地留存） | **已纳入 `.gitignore`** | 本地只读 |
 
@@ -69,8 +69,8 @@ SmartLamp/
 | `docs/TASK_BOARD.md` | 团队任务看板与发给 DSH / Codex / WorkBuddy 的可执行标准工单 | **v2.0 现行看板** | 朱鸢兄 |
 | `docs/BOM_采购清单.md` | v1.0 早期简化 BOM 清单 | 历史版本（以 `V2_硬件架构...` 为准） | WorkBuddy 整理 |
 | `docs/接线图_接口冻结.md` | v1.0 MicroPython 原型接线说明（未冻结具体 STM32 UART 引脚） | 历史版本（已由 V2 替代） | WorkBuddy 整理 |
-| `docs/交付清单_文件设备连接.md` | v1.0 文件交付说明与旧 `1/2/3` 及 MicroPython 接线指导 | 待按工单 #4 标记/同步 | WorkBuddy |
-| `docs/演示脚本.md` | v1.0 答辩演示流程（仍以旧版 LED/GPS 为主线） | 待按工单 #4 同步为 v2.0 | WorkBuddy |
+| `docs/交付清单_文件设备连接.md` | v2.0 交付文件清单、核心器材核对、STM32F407 引脚速查表与实机联调顺序 | **v2.0 已同步** | 朱鸢兄 |
+| `docs/演示脚本.md` | v2.0 8 分钟答辩黄金演示顺序（P0 主线 + P1 扩展）与评委高频问答 | **v2.0 已同步** | 朱鸢兄 |
 | `docs/GPS防丢定位方案.md` | 早期防丢方案说明（v2.0 已调整为“独立便携挂件节点”扩展） | P1 扩展参考 | WorkBuddy |
 | `docs/项目申报书优化稿.md` | 基于大创申报书优化的文字方案 | 参考文档 | WorkBuddy |
 | `docs/代码学习注释.md` | 解释 v1.0 `app.py` 与 `f407_micropython/main.py` 语法与函数的学习笔记 | v1.0 学习资料 | 只读参考 |
@@ -125,16 +125,17 @@ SmartLamp/
 | `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_api_and_config.py` | 状态契约、局部更新、密钥脱敏、报警、抓拍、仿真及 SSE 测试 | **全套测试之一** | `backend`（Codex） |
-| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 链路优先级/降级、心跳告警去重与串口枚举识别测试 | **42 项 Python 单测全绿** | `backend`（Codex） |
-| `tests/test_f407_core.c` | STM32F407 `protocol.c` 与 `pid_lux.c` 主机侧 C99 单元测试 | **源码已审查，待具备 C 编译器/CubeMX 环境实编** | `backend`（Codex） |
+| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 链路优先级/降级、心跳告警去重与串口枚举识别测试 | **44 项 Python 单测全绿** | `backend`（Codex） / 朱鸢兄 |
+| `tests/test_f407_core.c` | STM32F407 `protocol.c` 与 `pid_lux.c` 主机侧 C99 单元测试 | **已通过 `ziglang cc -std=c99 -Wall -Wextra -Werror` 实编全绿** | `backend`（Codex） / 朱鸢兄 |
 
 ### 7. `backups/`、`archive/` 与辅助资产区
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backups/SmartLamp_docs_before_title_sync_20261124.zip` | 2026-11-24 同步定稿题目前 `TASK_BOARD.md` 与协议文档的备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_before_wave4_merge_20261201.zip` | 2026-12-01 第四棒主线合流总验收前 `main` 核心代码与文档备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_wave4_merge_20261201.zip` | 2026-12-01 第四棒主线合流总验收前 `main` 核心代码与文档备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_post_wave4_rework_20261201.zip` | 2026-12-01 第四棒后深度复核 8 处返工精修与文档同步前备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
+| `archive/backups/SmartLamp_docs_before_title_sync_20261124.zip` | 2026-11-24 同步定稿题目前历史文档备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_real_lamp_upgrade_20260609-195715.zip` | 2026-06-09 真实台灯升级前历史备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_full_backup_20260609-185024.zip` | 最早期完整项目备份（已按“仅留最近 2 次”规则从 `backups/` 轮转归档至此） | **已归档** | - |
 | `archive/temp/README.md` | 临时生成物与淘汰草稿存放区说明文档 | 现行目录 | - |

@@ -213,6 +213,45 @@ class ApiAndConfigTests(unittest.TestCase):
         self.assertEqual(state["vision"]["last_action"], "触发紧急报警")
         self.assertTrue(any("触发紧急报警" in entry["message"] for entry in state["logs"]))
 
+    def test_pinch_dim_respects_interaction_mode_gate(self):
+        clock = iter([10.0, 10.4, 10.8, 11.0, 11.4])
+        real_gsm = app_module.GestureStateMachine
+        with patch("app.GestureStateMachine", side_effect=lambda: real_gsm(now=lambda: next(clock))):
+            test_app = app_module.create_app(enable_camera=False)
+            test_app.config.update(TESTING=True)
+            client = test_app.test_client()
+            client.post("/api/vision/config", json={"interaction_mode": "auto"})
+            before = client.get("/api/state").json["lamp"]["brightness"]
+            client.post("/api/sim/event", json={"event": "gesture", "gesture": "pinch_dim", "active": True, "brightness": 33})
+            ignored = client.post("/api/sim/event", json={"event": "gesture", "gesture": "pinch_dim", "active": True, "brightness": 33})
+            self.assertEqual(ignored.status_code, 200)
+            self.assertTrue(ignored.json["ignored_by_mode"])
+            self.assertEqual(ignored.json["state"]["lamp"]["brightness"], before)
+            self.assertEqual(ignored.json["state"]["lamp"]["mode"], "AUTO")
+
+            client.post("/api/vision/config", json={"interaction_mode": "gesture"})
+            client.post("/api/sim/event", json={"event": "gesture", "gesture": "pinch_dim", "active": False})
+            client.post("/api/sim/event", json={"event": "gesture", "gesture": "pinch_dim", "active": True, "brightness": 33})
+            applied = client.post("/api/sim/event", json={"event": "gesture", "gesture": "pinch_dim", "active": True, "brightness": 33})
+            self.assertFalse(applied.json["ignored_by_mode"])
+            self.assertEqual(applied.json["state"]["lamp"]["brightness"], 33)
+            self.assertEqual(applied.json["state"]["lamp"]["mode"], "MANUAL")
+
+    def test_config_update_syncs_provider_and_preserves_live_confidence(self):
+        initial = self.client.get("/api/state").json
+        self.assertEqual(initial["vision"]["confidence"], 0.0)
+        self.assertEqual(initial["security"]["last_notification"]["provider"], "pushplus")
+
+        updated = self.client.post(
+            "/api/config",
+            json={"notification_provider": "serverchan", "min_confidence": 0.85},
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json["vision"]["min_confidence"], 0.85)
+        state = self.client.get("/api/state").json
+        self.assertEqual(state["vision"]["confidence"], 0.0)
+        self.assertEqual(state["security"]["last_notification"]["provider"], "serverchan")
+
 
 if __name__ == "__main__":
     unittest.main()

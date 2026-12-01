@@ -56,7 +56,7 @@ class SmartLampHub:
                 "gesture_progress": 0.0,
                 "last_triggered_gesture": None,
                 "last_action": "无",
-                "confidence": config["min_confidence"],
+                "confidence": 0.0,
                 "mapping": dict(config["mapping"]),
             },
             "security": {
@@ -179,9 +179,9 @@ class SmartLampHub:
     def update_config_view(self, config: dict) -> None:
         with self._lock:
             self._state["vision"]["interaction_mode"] = config["interaction_mode"]
-            self._state["vision"]["confidence"] = config["min_confidence"]
             self._state["vision"]["mapping"] = dict(config["mapping"])
             self._state["security"]["alert_cooldown_seconds"] = config["alert_cooldown_seconds"]
+            self._state["security"]["last_notification"]["provider"] = config["notification_provider"]
             self._state["links"]["esp32_url"] = config["esp32_url"]
             self._state["links"]["serial_port"] = config["serial_port"]
 

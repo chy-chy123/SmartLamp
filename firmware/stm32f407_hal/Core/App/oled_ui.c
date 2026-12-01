@@ -27,7 +27,7 @@ static void text(OledUi *o,unsigned page,const char *s) {
 HAL_StatusTypeDef oled_ui_init(OledUi *o,I2C_HandleTypeDef *bus) {
     memset(o,0,sizeof *o);o->bus=bus;
     uint8_t init[]={0,0xae,0xd5,0x80,0xa8,0x3f,0xd3,0,0x40,0x8d,0x14,0x20,2,0xa1,0xc8,0xda,0x12,0x81,0x7f,0xd9,0xf1,0xdb,0x40,0xa4,0xa6,0xaf};
-    return HAL_I2C_Master_Transmit(bus,0x3c<<1,init,sizeof init,3);
+    return HAL_I2C_Master_Transmit(bus,0x3c<<1,init,sizeof init,20);
 }
 HAL_StatusTypeDef oled_ui_tick(OledUi *o,const LampState *s) {
     if (!o->page) {
@@ -43,8 +43,8 @@ HAL_StatusTypeDef oled_ui_tick(OledUi *o,const LampState *s) {
     }
     uint8_t cmd[]={0,(uint8_t)(0xb0|o->page),0,0x10},data[129]={0x40};
     memcpy(data+1,&o->pixels[o->page*128],128);
-    HAL_StatusTypeDef r=HAL_I2C_Master_Transmit(o->bus,0x3c<<1,cmd,sizeof cmd,2);
-    if(r==HAL_OK) r=HAL_I2C_Master_Transmit(o->bus,0x3c<<1,data,sizeof data,4);
+    HAL_StatusTypeDef r=HAL_I2C_Master_Transmit(o->bus,0x3c<<1,cmd,sizeof cmd,10);
+    if(r==HAL_OK) r=HAL_I2C_Master_Transmit(o->bus,0x3c<<1,data,sizeof data,15);
     if(r==HAL_OK)o->page=(o->page+1)%8;
     return r;
 }

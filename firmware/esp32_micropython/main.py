@@ -110,7 +110,8 @@ def read_request(client):
         pump_uart()
     header, body = data.split(b"\r\n\r\n", 1)
     lines = header.decode().split("\r\n")
-    method, path, _ = lines[0].split(" ", 2)
+    method, raw_path, _ = lines[0].split(" ", 2)
+    path = raw_path.split("?", 1)[0]
     length = 0
     for line in lines[1:]:
         if line.lower().startswith("content-length:"):
@@ -132,7 +133,7 @@ def respond(client, status, payload):
     body = json.dumps(payload).encode()
     header = ("HTTP/1.1 {}\r\nContent-Type: application/json\r\n"
               "Connection: close\r\nContent-Length: {}\r\n\r\n").format(status, len(body))
-    client.write(header.encode() + body)
+    client.sendall(header.encode() + body)
 
 
 def handle(client):
@@ -176,8 +177,20 @@ def serve():
     server.bind(("0.0.0.0", 80))
     server.listen(2)
     server.settimeout(0.05)
+    last_reconnect = time.ticks_ms()
     while True:
         pump_uart()
+        if not wlan.isconnected():
+            now = time.ticks_ms()
+            if time.ticks_diff(now, last_reconnect) >= 5000:
+                last_reconnect = now
+                print("Wi-Fi dropped; reconnecting...")
+                try:
+                    wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
+                except OSError:
+                    print("Wi-Fi reconnect attempt failed")
+            time.sleep_ms(50)
+            continue
         try:
             client, _ = server.accept()
         except OSError as exc:

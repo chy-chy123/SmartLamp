@@ -1,39 +1,76 @@
-# SmartLamp 手势识别智能台灯系统
+# SmartLamp v2.0 — 基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统
 
-本项目当前升级为“PC 高算力视觉主控 + ESP32 Wi-Fi 网关 + STM32F407 边缘执行 + GPS 防丢定位”的真实智能台灯原型路线。PC 端 Flask 程序运行 MediaPipe 手势识别与 Web 控制台，ESP32 提供局域网 HTTP 控制接口，F407 使用 `L/B/A` 串口协议控制 12V LED 光源、PWM 亮度和报警输出。
+> **正式项目名称**：《基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统设计》
+> **当前状态**：PC 端前后端、防误触手势引擎、PID 物理仿真、STM32F407 HAL 应用层固件、ESP32 透传网关及 3D 结构/PCB 规格已完成 v2.0 合流与验收，支持无硬件离线仿真演示与真机无缝接入。
 
-## 当前最低运行链路
+---
 
-1. 使用 MicroPython Web IDE 将 `firmware/f407_micropython/main.py` 上传到 STM32F407 开发板。
-2. 将 `firmware/esp32_micropython/config.example.py` 复制为 `config.py`，填 Wi-Fi 后上传到 ESP32。
-3. 先用 USB 串口或 ESP32 Wi-Fi 验证 `L:1`、`L:0`、`B:0-100`、`A:1`。
-4. 在电脑端安装依赖并运行 `app.py`。
-5. 打开 `http://127.0.0.1:5000`，用 Web 控制台或手势控制真实 12V LED 台灯原型。
+## 一、系统分层架构
 
-## 电脑端运行
+- **STM32F407（CubeMX + HAL 库 C 语言）—— 台灯主控核心**
+  - `TIM2` 双路 20kHz 无频闪 PWM（`PA0` 暖白 2700K / `PA1` 冷白 6500K）+ Gamma 2.2 校正 + 300ms 呼吸平滑过渡。
+  - `I2C1`（`PB6`/`PB7`）驱动 BH1750 实时测照度并运行 5Hz 离散增量式 PID 恒照度闭环（±15 Lux 舒适死区），同步刷新 0.96 寸 SSD1306 OLED 状态屏。
+  - `TIM3` 硬件正交解码 EC11 旋钮 + `PB0` 按键、`PB12` 读取 HLK-LD2410C 毫米波人体存在信号、`PC4`/`PC5` 非阻塞声光报警。
+  - `USART1`（USB 调试/直连）与 `USART2`（ESP32 网关）采用循环 DMA + IDLE 接收，独立 ACK 队列与 1Hz `TEL:` 双向遥测。
+- **ESP32（MicroPython）—— 局域网 Wi-Fi 透传网关**
+  - 暴露 `/api/state`、`/api/lamp`、`/api/alarm`、`/api/security` HTTP/JSON 接口，与 STM32F407 双向透传 `CMD:<seq>:...` / `ACK:<seq>:...` / `TEL:...` 协议帧，内置断线自动重连。
+- **PC 边缘视觉与 Web 控制台（Flask + MediaPipe + 原生 ES6）**
+  - 5 大防误触手势状态机：`open_palm`（0.45s）、`victory`（0.45s）、`pinch_dim`（0.30s 激活 + EMA 平滑 + 8Hz 限频连续调光）、`thumb_up`（0.50s 切色温）、`fist_sos`（1.80s 倒计时环紧急求救）。
+  - 链路自动优先级：**ESP32 Wi-Fi HTTP → USB 串口直连 → `demo_mode` 物理仿真闭环**。
+  - 纯本地化、零外网 CDN 依赖的新一代 Web 控制台，支持 SSE 实时流、双色温拟物光晕、PID 三曲线、硬件拓扑监控与 P1 可选安防抓拍/推送。
+
+---
+
+## 二、快速启动（Windows）
+
+### 1. 安装依赖并运行自检
 
 ```powershell
 python -m pip install -r requirements.txt
-$env:SMARTLAMP_SERIAL_PORT = "COM9"
+python scripts/check_project.py
+```
+
+### 2. 启动 v2.0 Web 控制台
+
+```powershell
 python app.py
 ```
 
-`SMARTLAMP_SERIAL_PORT` 可以不设置；`app.py` 会自动扫描 USB 串口。当前这台电脑检测到的可用候选串口是 `COM9`。
-ESP32 地址和通知 token 可以复制 `config/smartlamp_config.example.json` 为 `config/smartlamp_config.json` 后填写，也可以继续使用环境变量。
+打开浏览器访问 `http://127.0.0.1:5000`：
+- 若暂未连接摄像头，可设置环境变量 `$env:SMARTLAMP_DISABLE_CAMERA = "1"` 纯仿真启动，直接点击页面手势卡片与环境光扰动按钮体验 PID 闭环与 1.8s SOS 防误触倒计时环。
+- 无线网关地址、串口号、识别置信度阈值与 PushPlus / Server酱 密钥均可在页面「链路配置」Tab 中保存，持久化写入 `config/smartlamp_config.json`（对外自动脱敏）。
 
-## 项目资料入口
+### 3. 运行全套单元测试
 
-- `docs/项目申报书优化稿.md`：基于原申报书和中期检查表整理出的优化版项目方案。
-- `docs/交付清单_文件设备连接.md`：每个文件的作用、最低器材清单、设备连接方式。
-- `docs/代码学习注释.md`：电脑端和 F407 端主要函数、语法和作用说明。
-- `docs/BOM_采购清单.md`：12V 台灯、ESP32、GPS、OpenMV 等采购清单。
-- `docs/接线图_接口冻结.md`：模块连接、UART、电源和 PCB 前接口冻结。
-- `docs/GPS防丢定位方案.md`：重要物品防丢定位路线。
-- `docs/演示脚本.md`：答辩展示顺序和问题回答。
-- `firmware/f407_micropython/README.md`：F407 MicroPython 上传和调试步骤。
-- `firmware/esp32_micropython/README.md`：ESP32 Wi-Fi 网关和 GPS 接入步骤。
-- `hardware/openscad/README.md`：OpenSCAD 外壳模型说明。
+```powershell
+# PC 端 Python 单元测试
+python -m unittest discover -s tests -v
 
-## 注意
+# STM32F407 协议与 PID 算法主机侧 C99 单元测试（支持 gcc 或已安装的 python -m ziglang cc）
+python -m ziglang cc -std=c99 -Wall -Wextra -Werror -I firmware/stm32f407_hal/Core/App tests/test_f407_core.c firmware/stm32f407_hal/Core/App/protocol.c firmware/stm32f407_hal/Core/App/pid_lux.c -lm -o tests/f407_core_test.exe
+.\tests\f407_core_test.exe
+```
 
-第一版真实台灯只使用 12V 低压 LED，不改 220V 市电台灯。若控制灯板、灯带或报警灯，必须使用 MOSFET/继电器隔离驱动，并让 F407、ESP32、外部电源 GND 共地。不要让 STM32 引脚直接驱动大功率负载。
+---
+
+## 三、核心资料导航
+
+| 类别 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| 项目地图 | `WORKSPACE_MAP.md` | 全库目录树、文件职责与状态总览 |
+| 通信与算法冻结 | `docs/V2_系统架构与协议冻结.md` | `CMD:`/`ACK:`/`TEL:` 帧协议、手势状态机、PID 公式与 Web API 契约 |
+| 硬件与引脚冻结 | `docs/V2_硬件架构与完整BOM清单.md` | 12V 电源树、STM32F407 引脚总表与 BOM |
+| 采购与上电 SOP | `docs/V2_终极采购清单与可行性验算.md` | 2020 铝臂方案、电学/防翻倒验算与 4 步零烧板上电流程 |
+| 集成底板 PCB | `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层底板孔位、封装与 16 组电气网络表 |
+| STM32 固件指南 | `firmware/stm32f407_hal/CUBEMX_SETUP.md` | CubeMX 时钟树、TIM2/TIM3/USART1/2/I2C1 配置与 `Core/App/` 集成步骤 |
+| 3D 交互装机图谱 | `hardware/3d_viewer/index.html` | 离线 Three.js 1:1 物理拆解、51 根接线清单与通电模拟 |
+| 3D 打印外壳模型 | `hardware/openscad/README.md` | 参数化分件 OpenSCAD 源码与 3 件闭合 STL |
+| 交付与答辩指南 | `docs/交付清单_文件设备连接.md`、`docs/演示脚本.md` | 接线核对清单、实机联调顺序与答辩 Q&A |
+
+---
+
+## 四、硬件安全红线
+
+1. 全系统严格采用 **12V 安全低压供电**，绝不直接改造 220V 市电灯具。
+2. 禁止用 STM32F407 GPIO 直接驱动 LED 灯板或无驱动蜂鸣器；必须经 3.3V 逻辑电平高频 N-MOSFET（如 AOD4184）与三极管驱动模块隔离。
+3. 上电前务必先用万用表确认 12V→5V 固定降压模块输出为 `5.0V ± 0.1V`，并确保 12V 电源负、MOSFET、F407、ESP32、USB-TTL 全系统共地。

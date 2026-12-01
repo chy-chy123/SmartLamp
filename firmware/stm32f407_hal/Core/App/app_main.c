@@ -22,17 +22,24 @@ typedef struct {
     char outgoing[160];
     char ack_queue[8][48];
     unsigned ack_head,ack_tail;
+    bool tel_dirty;
+    uint32_t tel_at;
 } Link;
 static Link links[2];
 static LampState state={.power=true,.bright=75,.cct=4200,.target_lux=500,.mode=AUTO};
 static LampPwm pwm;
 static OledUi oled;
 static PidLux pid;
-static uint32_t lux_at,tel_at,oled_at,button_at;
+static uint32_t lux_at,oled_at,button_at;
 static uint16_t encoder;
-static bool button_down,button_long,dirty=true;
+static bool button_down,button_long;
 static volatile uint32_t io_errors; /* Inspect with debugger; no fake sensor values. */
 static bool sensor_ready,oled_ready;
+
+static void mark_dirty(void) {
+    links[0].tel_dirty=true;
+    links[1].tel_dirty=true;
+}
 
 static Link *get_link(UART_HandleTypeDef *u) {
     for(unsigned i=0;i<2;++i) if(links[i].uart==u)return &links[i];
@@ -44,14 +51,21 @@ static HAL_StatusTypeDef start_rx(Link *l) {
 }
 void app_uart_rx_event(UART_HandleTypeDef *u,uint16_t size) {
     Link *l=get_link(u);
-    if(!l || size>DMA_SIZE)return;
-    /* Circular DMA: callbacks on HT, TC and IDLE report write position. */
-    uint16_t pos=size%DMA_SIZE;
-    while(l->last!=pos) {
-        uint16_t next=(l->head+1)%RING_SIZE;
+    if(!l || size==0u || size>DMA_SIZE)return;
+    /* Circular DMA: Size is 1..DMA_SIZE (TC reports DMA_SIZE); handle full wrap without dropping bytes. */
+    uint16_t count;
+    if(size>l->last) {
+        count=(uint16_t)(size-l->last);
+    } else if(size<l->last) {
+        count=(uint16_t)(DMA_SIZE-l->last+size);
+    } else {
+        return;
+    }
+    while(count--) {
+        uint16_t next=(uint16_t)((l->head+1u)%RING_SIZE);
         if(next==l->tail) l->overflow=true;
         else {l->ring[l->head]=l->dma[l->last];l->head=next;}
-        l->last=(l->last+1)%DMA_SIZE;
+        l->last=(uint16_t)((l->last+1u)%DMA_SIZE);
     }
 }
 void app_uart_error(UART_HandleTypeDef *u) {
@@ -66,7 +80,7 @@ static void tx(const char *line,void *ctx) {
     if(n>=sizeof l->ack_queue[0]) {++io_errors;return;}
     memcpy(l->ack_queue[l->ack_head],line,n+1);
     l->ack_head=next;
-    dirty=true;
+    mark_dirty();
 }
 static bool send_async(Link *l,const char *line) {
     if(l->uart->gState!=HAL_UART_STATE_READY)return false;
@@ -107,7 +121,8 @@ HAL_StatusTypeDef app_main_init(void) {
     oled_ready=oled_ui_init(&oled,&hi2c1)==HAL_OK;
     if(!sensor_ready || !oled_ready)++io_errors;
     pid_lux_reset(&pid,state.bright);
-    lux_at=tel_at=oled_at=HAL_GetTick();
+    lux_at=oled_at=HAL_GetTick();
+    for(unsigned i=0;i<2;++i){links[i].tel_at=lux_at;links[i].tel_dirty=true;}
     return HAL_OK;
 }
 static void local_controls(uint32_t now) {
@@ -117,18 +132,18 @@ static void local_controls(uint32_t now) {
         int steps=delta/4;encoder=(uint16_t)(encoder+steps*4);
         int bright=(int)state.bright+steps;
         state.bright=(uint16_t)(bright<0?0:bright>100?100:bright);
-        state.mode=MANUAL;pid_lux_reset(&pid,state.bright);dirty=true;
+        state.mode=MANUAL;pid_lux_reset(&pid,state.bright);mark_dirty();
     }
     bool down=HAL_GPIO_ReadPin(GPIOB,GPIO_PIN_0)==GPIO_PIN_RESET;
     if(down && !button_down){button_at=now;button_long=false;}
     if(down && !button_long && now-button_at>=800) {
         state.mode=state.mode==AUTO?MANUAL:AUTO;
-        pid_lux_reset(&pid,state.bright);button_long=true;dirty=true;
+        pid_lux_reset(&pid,state.bright);button_long=true;mark_dirty();
     }
-    if(!down && button_down && !button_long && now-button_at>=30) {state.power=!state.power;dirty=true;}
+    if(!down && button_down && !button_long && now-button_at>=30) {state.power=!state.power;mark_dirty();}
     button_down=down;
     bool present=HAL_GPIO_ReadPin(GPIOB,GPIO_PIN_12)==GPIO_PIN_SET;
-    if(present!=state.presence){state.presence=present;dirty=true;}
+    if(present!=state.presence){state.presence=present;mark_dirty();}
 }
 void app_main_tick(void) {
     uint32_t now=HAL_GetTick();
@@ -143,13 +158,16 @@ void app_main_tick(void) {
     lamp_pwm_set(&pwm,state.power,state.bright,state.cct);
     lamp_pwm_tick(&pwm);
     alarm_mgr_tick(state.alarm,state.armed);
-    if(dirty || now-tel_at>=1000) {
+    if(links[0].tel_dirty || links[1].tel_dirty || now-links[0].tel_at>=1000u || now-links[1].tel_at>=1000u) {
         char line[160];int n=protocol_telemetry(&state,line,sizeof line);
-        if(n>0 && n<(int)sizeof line
-                && links[0].ack_tail==links[0].ack_head && links[1].ack_tail==links[1].ack_head
-                && links[0].uart->gState==HAL_UART_STATE_READY && links[1].uart->gState==HAL_UART_STATE_READY) {
-            bool usb=send_async(&links[0],line), wifi=send_async(&links[1],line);
-            if(usb && wifi){dirty=false;tel_at=now;}
+        if(n>0 && n<(int)sizeof line) {
+            for(unsigned i=0;i<2;++i) {
+                if((links[i].tel_dirty || now-links[i].tel_at>=1000u)
+                        && links[i].ack_tail==links[i].ack_head
+                        && links[i].uart->gState==HAL_UART_STATE_READY) {
+                    if(send_async(&links[i],line)){links[i].tel_dirty=false;links[i].tel_at=now;}
+                }
+            }
         }
     }
     /* One OLED page per visit, not a full-screen blocking transfer. */

@@ -130,8 +130,11 @@ def create_app(enable_camera=None):
         pinch_brightness = updates.pop("pinch_brightness", None)
         hub.update_vision(**updates)
         if pinch_brightness is not None:
+            if hub.get_snapshot()["vision"]["interaction_mode"] != "gesture":
+                return
             device.send_command(builder.build_brightness(pinch_brightness))
             hub.update_lamp({"brightness": pinch_brightness, "mode": "MANUAL"})
+            hub.update_vision(last_action=f"捏合调光 {pinch_brightness}%")
 
     def camera_trigger(gesture: str) -> None:
         hub.update_vision(last_triggered_gesture=gesture, gesture_progress=1.0)
@@ -170,14 +173,30 @@ def create_app(enable_camera=None):
                 raise ValueError("brightness must be an integer from 5 to 100")
         update = demo_gestures.update(gesture if active else None, brightness=brightness)
         hub.update_vision(detected_gesture=update.gesture, gesture_progress=update.progress)
+        gesture_mode_active = hub.get_snapshot()["vision"]["interaction_mode"] == "gesture"
+        action_label = None
+        ignored_by_mode = False
         if update.triggered:
             hub.update_vision(last_triggered_gesture=update.triggered)
-            label = dispatch_gesture(update.triggered)
-            hub.update_vision(last_action=label)
+            action_label = dispatch_gesture(update.triggered)
+            ignored_by_mode = not gesture_mode_active
+            hub.update_vision(last_action=action_label)
         if update.brightness is not None:
-            device.send_command(builder.build_brightness(update.brightness))
-            hub.update_lamp({"brightness": update.brightness, "mode": "MANUAL"})
-        return {"gesture": update.gesture, "gesture_progress": update.progress, "triggered": update.triggered}
+            if gesture_mode_active:
+                device.send_command(builder.build_brightness(update.brightness))
+                hub.update_lamp({"brightness": update.brightness, "mode": "MANUAL"})
+                action_label = f"捏合调光 {update.brightness}%"
+                hub.update_vision(last_action=action_label)
+            else:
+                ignored_by_mode = True
+                action_label = "手势模式未启用"
+        return {
+            "gesture": update.gesture,
+            "gesture_progress": update.progress,
+            "triggered": update.triggered,
+            "action": action_label,
+            "ignored_by_mode": ignored_by_mode,
+        }
 
     services["send_lamp_updates"] = send_lamp_updates
     services["save_snapshot"] = save_snapshot

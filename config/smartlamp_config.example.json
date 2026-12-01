@@ -1,7 +1,16 @@
 {
-  "esp32_url": "http://192.168.1.88",
+  "esp32_url": "",
+  "serial_port": "AUTO",
   "alert_cooldown_seconds": 60,
   "notification_provider": "pushplus",
   "pushplus_token": "",
-  "serverchan_key": ""
+  "serverchan_key": "",
+  "min_confidence": 0.75,
+  "interaction_mode": "gesture",
+  "mapping": {
+    "open_palm": "power_on",
+    "victory": "power_off",
+    "thumb_up": "cycle_cct",
+    "fist_sos": "trigger_alarm"
+  }
 }

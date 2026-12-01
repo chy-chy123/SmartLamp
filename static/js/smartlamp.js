@@ -353,8 +353,10 @@
     function updateLinks(links, vision, lamp) {
         if (!links || !vision || !lamp) return;
         const connected = links.active_transport !== "demo" && !links.demo_mode;
+        const f407ViaEsp = Boolean(links.esp32_connected && !links.demo_mode);
+        const f407Online = Boolean(links.serial_connected || f407ViaEsp);
         setDot($("#dotMcu"), connected ? "ok" : "warn");
-        setDot($("#topoF407Dot"), links.serial_connected ? "ok" : "warn");
+        setDot($("#topoF407Dot"), f407Online ? "ok" : "warn");
         setDot($("#topoEspDot"), links.esp32_connected ? "ok" : (links.esp32_url ? "err" : "warn"));
         setDot($("#topoCamDot"), vision.camera_ready ? "ok" : "warn");
         setDot($("#dotCam"), vision.camera_ready ? "ok" : "warn");
@@ -362,7 +364,11 @@
         if ($("#topCamState")) $("#topCamState").textContent = vision.camera_ready ? "摄像头已连接" : "视觉待机";
         if ($("#topoCamTxt")) $("#topoCamTxt").textContent = vision.camera_ready ? "就绪" : "未连接";
         if ($("#topoEspTxt")) $("#topoEspTxt").textContent = links.esp32_connected ? "已连接" : (links.esp32_url ? "连接失败" : "未配置");
-        if ($("#topoF407Txt")) $("#topoF407Txt").textContent = links.serial_connected ? links.serial_port : (links.demo_mode ? "仿真中" : "未连接");
+        if ($("#topoF407Txt")) {
+            $("#topoF407Txt").textContent = links.serial_connected
+                ? links.serial_port
+                : (f407ViaEsp ? "经 ESP32 在线" : (links.demo_mode ? "仿真中" : "未连接"));
+        }
         if ($("#modeBannerText")) $("#modeBannerText").textContent = links.demo_mode ? "仿真演示" : `真实链路 · ${links.active_transport}`;
         if ($("#metricAck")) $("#metricAck").textContent = links.mcu_last_ack || "暂无回执";
         if ($("#metricTransport")) $("#metricTransport").textContent = `通道: ${links.demo_mode ? "仿真模式" : links.active_transport}`;
@@ -410,8 +416,12 @@
         const rect = canvas.getBoundingClientRect();
         if (rect.width < 2 || rect.height < 2) return;
         const ratio = Math.max(1, window.devicePixelRatio || 1);
-        canvas.width = Math.round(rect.width * ratio);
-        canvas.height = Math.round(rect.height * ratio);
+        const targetW = Math.round(rect.width * ratio);
+        const targetH = Math.round(rect.height * ratio);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+        }
         const context = canvas.getContext("2d");
         context.setTransform(ratio, 0, 0, ratio, 0, 0);
 
@@ -1052,6 +1062,7 @@
         const startedAt = performance.now();
         const duration = gesture === "fist_sos" ? 1900 : gesture === "thumb_up" ? 650 : gesture === "pinch_dim" ? 2200 : 600;
         let confirmedGesture = null;
+        let ignoredByMode = false;
         simulatedGestureCard = card;
         simulatedGestureName = gesture;
         card.classList.add("active");
@@ -1070,6 +1081,7 @@
                 const result = await post("/api/sim/event", payload);
                 if (simulatedGestureName !== gesture) return;
                 if (result.triggered) confirmedGesture = result.triggered;
+                if (result.ignored_by_mode) ignoredByMode = true;
                 if (result.state) render(result.state);
                 if (!reachedEnd) {
                     simulatedGestureTimer = window.setTimeout(tick, 100);
@@ -1080,7 +1092,11 @@
                         if (released.state) render(released.state);
                     }
                     stopGestureSimulation(false);
-                    toast(confirmedGesture ? `防误触手势已确认：${formatGestureName(confirmedGesture)}` : "手势演示结束");
+                    if (ignoredByMode) {
+                        toast("当前非视觉手势模式，请切回「视觉手势」后再执行");
+                    } else {
+                        toast(confirmedGesture ? `防误触手势已确认：${formatGestureName(confirmedGesture)}` : "手势演示结束");
+                    }
                 }
             } catch (error) {
                 stopGestureSimulation(false);
