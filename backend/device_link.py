@@ -83,6 +83,7 @@ class DeviceLink:
         self._mcu_last_telemetry_at: float | None = None
         self._demo_mode = True
         self._serial_warning_reported = False
+        self._esp32_warning_reported = False
         self._stop = threading.Event()
         self._reader: threading.Thread | None = None
         self._http_reader: threading.Thread | None = None
@@ -119,13 +120,14 @@ class DeviceLink:
             if esp32_url is not None:
                 self.esp32_url = esp32_url.rstrip("/")
                 self._esp32_connected = False
+                self._esp32_warning_reported = False
             if serial_port is not None and serial_port != self.requested_serial_port:
                 self.requested_serial_port = serial_port
                 self._close_serial_locked()
                 self._serial_warning_reported = False
             self._refresh_transport_locked()
 
-    def send_command(self, frame: str) -> bool:
+    def send_command(self, frame: str, *, heartbeat: bool = False) -> bool:
         if not isinstance(frame, str) or not frame.startswith("CMD:") or not frame.endswith("\n"):
             raise ValueError("send_command requires a complete v2 CMD frame")
         route = _http_route_for_frame(frame)
@@ -157,16 +159,25 @@ class DeviceLink:
                     if telemetry is not None:
                         self._receive_frame(telemetry, "esp32")
                     self._receive_frame(ack, "esp32")
+                    recovered = False
                     with self._lock:
                         if self.esp32_url == url:
+                            recovered = self._esp32_warning_reported or not self._esp32_connected
                             self._esp32_connected = True
+                            self._esp32_warning_reported = False
                             self._refresh_transport_locked()
+                    if recovered and heartbeat:
+                        self._log("ESP32 gateway connected.", "INFO")
                 return True
             except (urlerror.URLError, TimeoutError, OSError, ValueError, UnicodeError) as exc:
                 with self._lock:
                     self._esp32_connected = False
                     self._refresh_transport_locked()
-                self._log(f"ESP32 command failed; trying USB serial: {type(exc).__name__}", "WARN")
+                if not heartbeat:
+                    self._log(f"ESP32 command failed; trying USB serial: {type(exc).__name__}", "WARN")
+                else:
+                    self._warn_esp32_once(f"ESP32 gateway unreachable: {type(exc).__name__}")
+                    return False
 
         if self._ensure_serial():
             try:
@@ -189,7 +200,8 @@ class DeviceLink:
         with self._lock:
             self._active_transport = "demo"
             self._demo_mode = True
-            self._log("No usable ESP32 or USB serial link; command handled by demo_mode only.", "WARN")
+            if not heartbeat:
+                self._log("No usable ESP32 or USB serial link; command handled by demo_mode only.", "WARN")
         return False
 
     def snapshot(self) -> dict:
@@ -257,7 +269,7 @@ class DeviceLink:
     def _http_loop(self) -> None:
         while not self._stop.is_set():
             if self.esp32_url:
-                self.send_command(self._heartbeat.build_ping())
+                self.send_command(self._heartbeat.build_ping(), heartbeat=True)
             self._stop.wait(1.0)
 
     def _reader_loop(self) -> None:
@@ -325,6 +337,13 @@ class DeviceLink:
             if self._serial_warning_reported:
                 return
             self._serial_warning_reported = True
+        self._log(message, "WARN")
+
+    def _warn_esp32_once(self, message: str) -> None:
+        with self._lock:
+            if self._esp32_warning_reported:
+                return
+            self._esp32_warning_reported = True
         self._log(message, "WARN")
 
     def _log(self, message: str, level: str) -> None:

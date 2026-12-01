@@ -114,6 +114,8 @@ def create_app(enable_camera=None):
             updates, label = {"cct": cct}, "切换色温"
         elif action == "trigger_alarm":
             trigger_alarm("长持握拳 SOS")
+            hub.update_vision(last_action="触发紧急报警")
+            hub.add_log(f"Gesture {gesture} -> 触发紧急报警")
             return "触发紧急报警"
         else:
             hub.add_log(f"Unsupported gesture mapping: {action}", "WARN")

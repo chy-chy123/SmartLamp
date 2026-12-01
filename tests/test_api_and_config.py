@@ -196,6 +196,23 @@ class ApiAndConfigTests(unittest.TestCase):
         self.assertIn('"telemetry_history"', first_event)
         response.close()
 
+    def test_fist_sos_gesture_updates_last_action_and_triggers_alarm(self):
+        clock = iter([10.0, 12.0])
+        real_gsm = app_module.GestureStateMachine
+        with patch("app.GestureStateMachine", side_effect=lambda: real_gsm(now=lambda: next(clock))):
+            test_app = app_module.create_app(enable_camera=False)
+            test_app.config.update(TESTING=True)
+            client = test_app.test_client()
+            first = client.post("/api/sim/event", json={"event": "gesture", "gesture": "fist_sos", "active": True})
+            second = client.post("/api/sim/event", json={"event": "gesture", "gesture": "fist_sos", "active": True})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json["triggered"], "fist_sos")
+        state = test_app.extensions["smartlamp"]["hub"].get_snapshot()
+        self.assertTrue(state["lamp"]["alarm_active"])
+        self.assertEqual(state["vision"]["last_action"], "触发紧急报警")
+        self.assertTrue(any("触发紧急报警" in entry["message"] for entry in state["logs"]))
+
 
 if __name__ == "__main__":
     unittest.main()

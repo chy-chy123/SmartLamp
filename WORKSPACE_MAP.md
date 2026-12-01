@@ -46,8 +46,8 @@ SmartLamp/
 | `.gitignore` / `.gitattributes` | Git 忽略规则（屏蔽敏感 PDF、密钥、日志、本地备份包与编译产物）与跨平台换行符规范 | **v2.0 现行规范** | 朱鸢兄维护 |
 | `AGENTS.md` | 多 Agent 协同军规、分支分工（`main` / `assistant` / `backend` / `frontend`）、八荣八耻与验收制度 | **v2.0 现行规范** | 朱鸢兄维护 / 全员遵守 |
 | `WORKSPACE_MAP.md` | 工作区层级树与每个文件的功能说明书 | **v2.0 现行规范** | 朱鸢兄主导 / 全员同步 |
-| `app.py` | Flask `create_app(enable_camera=None)` 工厂与服务组装，控制入口不超过 250 行 | **v2.0 初版已模块化** | `backend`（Codex） |
-| `backend/` | 配置原子存储、严格 v2 协议、PID 仿真、ESP32/串口链路、手势/摄像头、安防、状态中枢及 REST/SSE API | **v2.0 第三棒复核整改** | `backend`（Codex） |
+| `app.py` | Flask `create_app(enable_camera=None)` 工厂与服务组装，控制入口不超过 250 行 | **v2.0 第四棒合流总验收通过** | 朱鸢兄 / `backend`（Codex） |
+| `backend/` | 配置原子存储、严格 v2 协议、PID 仿真、ESP32/串口链路、手势/摄像头、安防、状态中枢及 REST/SSE API | **v2.0 第四棒合流总验收通过** | 朱鸢兄 / `backend`（Codex） |
 | `requirements.txt` | PC 端依赖：`flask`、`opencv-python`、`mediapipe`、`numpy`、`pyserial`、`pytest` | **已更新** | `assistant` / `backend` |
 | `pytest.ini`、`tests/_smartlamp_test_path.py` | pytest 测试发现与本地隔离 Python 的项目路径引导 | **已配置** | `assistant` |
 | `HANDOFF_WAVE1.md` | 第一阶段改动清单、真实验证命令/输出及前后端复核待办 | **已交接** | `assistant` |
@@ -81,23 +81,23 @@ SmartLamp/
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `templates/index.html` | 新一代“深夜书房 · 暖光科技”v2.0 Web 控制台 HTML（含内联 SVG 图标、SSE 状态灯、报警横幅、通道密钥安全配置与安防抓拍画廊） | **v2.0 第三棒精修并完成真浏览器联调** | 朱鸢兄 |
-| `static/css/smartlamp.css` | 零外网 CDN 依赖的本地深炭暖光样式表、开关灯与双色温光晕联动及窄屏响应式排版 | **v2.0 第三棒精修并完成真浏览器联调** | 朱鸢兄 |
-| `static/js/smartlamp.js` | 原生 ES6 前端逻辑：SSE 断线重连/单定时器轮询、滑块拖拽保护、四场景防抖与模式同步、DPR 高清三曲线、SOS 1.8s 倒计时与松手归零、表单防覆写与抓拍回放 | **v2.0 第三棒精修并完成真浏览器联调** | 朱鸢兄 |
+| `templates/index.html` | 新一代“深夜书房 · 暖光科技”v2.0 Web 控制台 HTML（含内联 SVG 图标、SSE 状态灯、报警横幅、通道密钥安全配置与安防抓拍画廊） | **v2.0 第四棒合流总验收通过** | 朱鸢兄 |
+| `static/css/smartlamp.css` | 零外网 CDN 依赖的本地深炭暖光样式表、开关灯与双色温光晕联动及窄屏响应式排版 | **v2.0 第四棒合流总验收通过** | 朱鸢兄 |
+| `static/js/smartlamp.js` | 原生 ES6 前端逻辑：SSE 断线重连/单定时器轮询、滑块拖拽保护、四场景防抖与模式同步、DPR 高清三曲线、SOS 1.8s 倒计时与松手归零、表单防覆写与抓拍回放 | **v2.0 第四棒合流总验收通过** | 朱鸢兄 |
 | `static/snapshots/` | 报警与手动抓拍截图输出目录（含 `.gitkeep`） | 运行期产物目录 | 后端写入 / 前端展示 |
 
 ### 4. `backend/` v2.0 PC 端服务模块
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backend/config_store.py` | 本地配置默认值、字段校验、局部合并、原子替换与密钥脱敏 | **v2.0 初版** | `backend`（Codex） |
-| `backend/protocol.py` | v2 `CMD` 编码、自增序号、ACK/ERR/TEL 严格解析 | **v2.0 初版** | `backend`（Codex） |
-| `backend/pid_sim.py` | 可注入时钟的 200ms PID 闭环、仿真事件、双色温 Gamma PWM | **v2.0 初版** | `backend`（Codex） |
-| `backend/device_link.py` | ESP32 HTTP → MCU USB 串口 → 显式 demo_mode 降级、串口遥测读取 | **v2.0 初版** | `backend`（Codex） |
-| `backend/gesture_engine.py` | 21 点手势分类、可注入时钟状态机、MediaPipe 摄像头后台工作线程 | **v2.0 初版** | `backend`（Codex） |
-| `backend/security.py` | P1 布防/运动检测、抓拍历史、通知提供方与冷却 | **v2.0 初版** | `backend`（Codex） |
-| `backend/state.py` | 线程安全快照、遥测/日志环形历史、SSE 数据源 | **v2.0 初版** | `backend`（Codex） |
-| `backend/api.py` | 冻结 HTTP 路由、输入校验、SSE 及无摄像头演示接口 | **v2.0 初版** | `backend`（Codex） |
+| `backend/config_store.py` | 本地配置默认值、字段校验、局部合并、原子替换与密钥脱敏 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/protocol.py` | v2 `CMD` 编码、自增序号、ACK/ERR/TEL 严格解析 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/pid_sim.py` | 可注入时钟的 200ms PID 闭环、仿真事件、双色温 Gamma PWM | **v2.0 已验收** | `backend`（Codex） |
+| `backend/device_link.py` | ESP32 HTTP → MCU USB 串口 → 显式 demo_mode 降级、串口遥测读取与心跳告警去重 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/gesture_engine.py` | 21 点手势分类、可注入时钟状态机、MediaPipe 摄像头后台工作线程 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/security.py` | P1 布防/运动检测、Unicode 路径安全抓拍历史、通知提供方校验与冷却 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/state.py` | 线程安全快照、遥测/日志环形历史、SSE 数据源 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/api.py` | 冻结 HTTP 路由、输入校验、SSE 及无摄像头演示接口 | **v2.0 已验收** | `backend`（Codex） |
 
 ### 5. `firmware/` 下位机固件区
 
@@ -125,15 +125,17 @@ SmartLamp/
 | `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_api_and_config.py` | 状态契约、局部更新、密钥脱敏、报警、抓拍、仿真及 SSE 测试 | **全套测试之一** | `backend`（Codex） |
-| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 链路优先级/降级与串口枚举识别测试 | **已升级，无 v1 帧断言** | `backend`（Codex） |
+| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 链路优先级/降级、心跳告警去重与串口枚举识别测试 | **42 项 Python 单测全绿** | `backend`（Codex） |
+| `tests/test_f407_core.c` | STM32F407 `protocol.c` 与 `pid_lux.c` 主机侧 C99 单元测试 | **源码已审查，待具备 C 编译器/CubeMX 环境实编** | `backend`（Codex） |
 
 ### 7. `backups/`、`archive/` 与辅助资产区
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backups/SmartLamp_before_real_lamp_upgrade_20260609-195715.zip` | 2026-06-09 真实台灯升级前历史备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_docs_before_title_sync_20261124.zip` | 2026-11-24 同步定稿题目前 `TASK_BOARD.md` 与协议文档的备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_docs_before_title_sync_20261124.zip` | 2026-11-24 同步定稿题目前 `TASK_BOARD.md` 与协议文档的备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_wave4_merge_20261201.zip` | 2026-12-01 第四棒主线合流总验收前 `main` 核心代码与文档备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
+| `archive/backups/SmartLamp_before_real_lamp_upgrade_20260609-195715.zip` | 2026-06-09 真实台灯升级前历史备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_full_backup_20260609-185024.zip` | 最早期完整项目备份（已按“仅留最近 2 次”规则从 `backups/` 轮转归档至此） | **已归档** | - |
 | `archive/temp/README.md` | 临时生成物与淘汰草稿存放区说明文档 | 现行目录 | - |
 | `generated-images/*.png` | 2026-10-16 生成的 7 张视觉概念与界面设计图 | 参考素材 | WorkBuddy |

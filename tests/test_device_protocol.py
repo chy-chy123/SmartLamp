@@ -86,6 +86,16 @@ class DeviceLinkTests(unittest.TestCase):
             self.assertFalse(link.send_command(CommandBuilder().build_power(True)))
         self.assertTrue(link.snapshot()["demo_mode"])
 
+    def test_heartbeat_failure_warns_once_without_spamming_logs(self):
+        entries = []
+        link = DeviceLink(esp32_url="http://offline.local", logger=lambda message, level: entries.append((message, level)))
+        builder = CommandBuilder()
+        with patch("backend.device_link.urlrequest.urlopen", side_effect=URLError("offline")):
+            self.assertFalse(link.send_command(builder.build_ping(), heartbeat=True))
+            self.assertFalse(link.send_command(builder.build_ping(), heartbeat=True))
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0][1], "WARN")
+
 
 if __name__ == "__main__":
     unittest.main()

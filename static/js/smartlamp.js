@@ -546,9 +546,6 @@
         if ($("#cooldownInput") && security.alert_cooldown_seconds !== undefined) {
             $("#cooldownInput").value = security.alert_cooldown_seconds;
         }
-        if ($("#minConfSlider") && vision.confidence !== undefined) {
-            $("#minConfSlider").value = vision.confidence;
-        }
         if ($("#notifyProviderSelect") && security.last_notification?.provider) {
             $("#notifyProviderSelect").value = security.last_notification.provider;
         }
@@ -1054,13 +1051,16 @@
         const gesture = card.dataset.simGesture;
         const startedAt = performance.now();
         const duration = gesture === "fist_sos" ? 1900 : gesture === "thumb_up" ? 650 : gesture === "pinch_dim" ? 2200 : 600;
+        let confirmedGesture = null;
         simulatedGestureCard = card;
         simulatedGestureName = gesture;
         card.classList.add("active");
         const tick = async () => {
             if (simulatedGestureName !== gesture) return;
             const elapsed = performance.now() - startedAt;
-            const active = elapsed < duration;
+            const reachedEnd = elapsed >= duration;
+            const needsFinalHold = reachedEnd && gesture !== "pinch_dim" && !confirmedGesture;
+            const active = !reachedEnd || needsFinalHold;
             const brightness = gesture === "pinch_dim"
                 ? 5 + Math.round(95 * (0.5 + 0.5 * Math.sin(elapsed / 360)))
                 : undefined;
@@ -1069,12 +1069,18 @@
                 if (brightness !== undefined) payload.brightness = brightness;
                 const result = await post("/api/sim/event", payload);
                 if (simulatedGestureName !== gesture) return;
+                if (result.triggered) confirmedGesture = result.triggered;
                 if (result.state) render(result.state);
-                if (active) {
+                if (!reachedEnd) {
                     simulatedGestureTimer = window.setTimeout(tick, 100);
                 } else {
+                    if (needsFinalHold) {
+                        const released = await post("/api/sim/event", { event: "gesture", gesture, active: false });
+                        if (simulatedGestureName !== gesture) return;
+                        if (released.state) render(released.state);
+                    }
                     stopGestureSimulation(false);
-                    toast(result.triggered ? `防误触手势已确认：${formatGestureName(result.triggered)}` : "手势演示结束");
+                    toast(confirmedGesture ? `防误触手势已确认：${formatGestureName(confirmedGesture)}` : "手势演示结束");
                 }
             } catch (error) {
                 stopGestureSimulation(false);
