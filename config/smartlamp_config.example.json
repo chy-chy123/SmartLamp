@@ -1,0 +1,7 @@
+{
+  "esp32_url": "http://192.168.1.88",
+  "alert_cooldown_seconds": 60,
+  "notification_provider": "pushplus",
+  "pushplus_token": "",
+  "serverchan_key": ""
+}

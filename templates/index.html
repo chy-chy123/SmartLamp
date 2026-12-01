@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartLamp v2.0 · 视觉手势交互与恒照度护眼台灯控制台</title>
+    <script>
+        (function () {
+            var prefix = window.location.protocol === 'file:' ? '../static/' : '/static/';
+            var link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = prefix + 'css/smartlamp.css';
+            document.head.appendChild(link);
+            window.__SMARTLAMP_STATIC__ = prefix;
+        })();
+    </script>
+</head>
+<body>
+    <div class="app-shell">
+        <!-- 顶部导航栏 -->
+        <header class="topbar">
+            <div class="brand">
+                <div class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M9 18h6"/>
+                        <path d="M10 22h4"/>
+                        <path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>
+                    </svg>
+                </div>
+                <div style="min-width:0">
+                    <div class="brand-title-row">
+                        <span class="brand-title">SmartLamp</span>
+                        <span class="version-pill">STM32F407 · v2.0</span>
+                    </div>
+                    <div class="brand-sub">视觉手势交互 · 双色温 20kHz 调光 · BH1750 恒照度自适应护眼系统</div>
+                </div>
+            </div>
+
+            <div class="topbar-center">
+                <div class="segmented" role="tablist" aria-label="交互模式">
+                    <button class="seg-btn active" data-interaction="gesture" type="button">视觉手势</button>
+                    <button class="seg-btn" data-interaction="manual" type="button">触控直控</button>
+                    <button class="seg-btn" data-interaction="auto" type="button">恒照度自动</button>
+                </div>
+            </div>
+
+            <div class="topbar-right">
+                <div class="status-badge" title="底层硬件链路状态">
+                    <span id="dotMcu" class="dot warn"></span>
+                    <span id="topMcuState">检测中</span>
+                </div>
+                <div class="status-badge" title="摄像头视觉通道状态">
+                    <span id="dotCam" class="dot warn"></span>
+                    <span id="topCamState">视觉待机</span>
+                </div>
+                <button id="demoToggleBadge" class="status-badge demo-badge" type="button" title="点击模拟环境光扰动测试 PID 收敛">
+                    <span class="dot ok"></span>
+                    <span id="modeBannerText">仿真演示</span>
+                </button>
+                <button id="snapshotBtn" class="icon-action-btn" type="button">抓拍</button>
+                <button id="shutdownBtn" class="icon-action-btn danger" type="button">关机</button>
+            </div>
+        </header>
+
+        <!-- 三栏核心工作台 -->
+        <main class="workspace">
+            <!-- 左栏：视觉手势识别 + 恒照度 PID 实时闭环曲线 -->
+            <section class="panel">
+                <div class="panel-head">
+                    <div>
+                        <div class="panel-title">边缘视觉手势引擎</div>
+                        <div class="panel-subtitle">多帧防误触状态机 · 捏合连续调光 · 长持 1.8s 隐蔽求救</div>
+                    </div>
+                    <span id="visionFpsBadge" class="hud-mono">FPS --</span>
+                </div>
+
+                <div class="panel-body">
+                    <div class="vision-stage">
+                        <img id="videoFeed" class="vision-feed hidden" alt="SmartLamp 实时视觉画面">
+
+                        <div id="visionFallback" class="vision-fallback">
+                            <div class="reticle">
+                                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#f5a623" stroke-width="1.8">
+                                    <path d="M18 11V6a2 2 0 0 0-4 0v4"/>
+                                    <path d="M14 10V4a2 2 0 0 0-4 0v6"/>
+                                    <path d="M10 10.5V6a2 2 0 0 0-4 0v8"/>
+                                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.5L3.3 16a2 2 0 0 1 2.8-2.8L8 15"/>
+                                </svg>
+                            </div>
+                            <div id="fallbackTitle" style="font-weight:700;color:#e2e8f0">视觉预览通道待机 / 仿真模式</div>
+                            <div id="fallbackDesc" style="font-size:11.5px;color:#94a3b8;max-width:300px">
+                                连接摄像头运行 Flask 后自动切入实时骨架画面；当前可直接点击下方手势卡片模拟触发测试。
+                            </div>
+                        </div>
+
+                        <div class="vision-hud-top">
+                            <div class="hud-pill">
+                                <span id="dotGesture" class="dot ok"></span>
+                                <span id="gestureStatusText">等待明确手势</span>
+                            </div>
+                            <div class="hud-pill hud-mono">
+                                CONF <span id="confidenceText">0.00</span>
+                            </div>
+                        </div>
+
+                        <!-- 防误触长按进度环 -->
+                        <div id="gestureProgressHud" class="gesture-progress-hud">
+                            <svg class="progress-ring" viewBox="0 0 28 28">
+                                <circle class="progress-ring-bg" cx="14" cy="14" r="11"></circle>
+                                <circle id="progressRingFill" class="progress-ring-fill" cx="14" cy="14" r="11"></circle>
+                            </svg>
+                            <div>
+                                <div id="progressGestureLabel" style="font-size:11px;font-weight:700;color:#fff">手势确认中</div>
+                                <div id="progressGesturePct" class="hud-mono" style="font-size:10px">0%</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 5 大防误触手势图例（离线/演示时支持点击模拟） -->
+                    <div class="gesture-grid" id="gestureGrid">
+                        <div class="gesture-card" data-sim-gesture="open_palm" title="持续 0.45s 稳定触发">
+                            <div class="gesture-icon">🖐</div>
+                            <div class="gesture-name">五指张开</div>
+                            <div class="gesture-hint">0.45s · 开灯</div>
+                        </div>
+                        <div class="gesture-card" data-sim-gesture="victory" title="持续 0.45s 稳定触发">
+                            <div class="gesture-icon">✌</div>
+                            <div class="gesture-name">V 字手势</div>
+                            <div class="gesture-hint">0.45s · 关灯</div>
+                        </div>
+                        <div class="gesture-card" data-sim-gesture="pinch_dim" title="拇指食指捏合拖拽无级调光">
+                            <div class="gesture-icon">🤏</div>
+                            <div class="gesture-name">捏合调光</div>
+                            <div class="gesture-hint">连续 · EMA</div>
+                        </div>
+                        <div class="gesture-card" data-sim-gesture="thumb_up" title="持续 0.50s 切换色温档位">
+                            <div class="gesture-icon">👍</div>
+                            <div class="gesture-name">竖大拇指</div>
+                            <div class="gesture-hint">0.5s · 切色温</div>
+                        </div>
+                        <div class="gesture-card sos" data-sim-gesture="fist_sos" title="必须长持 1.8s 才触发，防止误报">
+                            <div class="gesture-icon">✊</div>
+                            <div class="gesture-name">长持握拳</div>
+                            <div class="gesture-hint">1.8s · 求救</div>
+                        </div>
+                    </div>
+
+                    <!-- BH1750 恒照度 PID 实时闭环折线图 -->
+                    <div class="chart-card">
+                        <div class="chart-header">
+                            <span class="chart-title">恒照度 PID 闭环监测（BH1750 → TIM2 PWM）</span>
+                            <div class="chart-legend">
+                                <span class="legend-item"><span class="legend-swatch" style="background:#f5a623"></span>实测 Lux</span>
+                                <span class="legend-item"><span class="legend-swatch" style="background:#10b981"></span>目标 Lux</span>
+                                <span class="legend-item"><span class="legend-swatch" style="background:#38bdf8"></span>PWM %</span>
+                            </div>
+                        </div>
+                        <div class="chart-wrap">
+                            <canvas id="luxChart"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 中栏：智能台灯物理光控中枢 -->
+            <section class="panel">
+                <div class="panel-head">
+                    <div>
+                        <div class="panel-title">智能台灯物理光控中枢</div>
+                        <div class="panel-subtitle">PA0 暖白 / PA1 冷白 · Gamma 2.2 柔和曲线 · 无频闪 20kHz</div>
+                    </div>
+                    <span id="presenceBadge" class="status-badge" style="padding:3px 9px">
+                        <span id="dotPresence" class="dot ok"></span>
+                        <span id="presenceText">入座检测: 有人</span>
+                    </span>
+                </div>
+
+                <div class="panel-body">
+                    <!-- 拟物双色温光晕可视化舞台 -->
+                    <div class="lamp-visualizer">
+                        <div class="lamp-beam"></div>
+                        <div class="desk-reflection"></div>
+
+                        <div class="lamp-svg-wrap">
+                            <svg class="lamp-svg" viewBox="0 0 180 180" fill="none">
+                                <!-- 底座 -->
+                                <rect x="34" y="150" width="96" height="12" rx="6" fill="#232938" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+                                <rect x="64" y="144" width="36" height="7" rx="3" fill="#1a1f2c"/>
+                                <!-- 旋转底座小 OLED 屏幕意象 -->
+                                <rect x="74" y="153" width="16" height="5" rx="1.5" fill="#38bdf8" opacity="0.8"/>
+                                <!-- 折叠灯臂 -->
+                                <path d="M98 144 L122 92 L76 42" stroke="#333c4f" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                <circle cx="122" cy="92" r="5" fill="#475569" stroke="#0f131c" stroke-width="2"/>
+                                <!-- 极简灯头 -->
+                                <path d="M32 42 L94 42 C98 42 100 45 98 49 L92 54 L34 54 L28 49 C26 45 28 42 32 42 Z" fill="#2b3345" stroke="rgba(255,255,255,0.18)" stroke-width="1.4"/>
+                                <!-- 发光扩散灯面 -->
+                                <rect id="lampDiffuser" x="34" y="53" width="58" height="4.5" rx="2.2" fill="rgb(255, 200, 128)"/>
+                            </svg>
+                        </div>
+
+                        <div class="lamp-readout">
+                            <button id="powerToggleBtn" class="power-toggle on" type="button">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                                    <path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>
+                                </svg>
+                                <span id="powerToggleLabel">光源已开启</span>
+                            </button>
+
+                            <div class="readout-big">
+                                <div>
+                                    <span id="bigBrightVal" class="readout-value">75</span><span class="readout-unit">%</span>
+                                </div>
+                                <div class="readout-meta">
+                                    <span id="bigCctVal">4200K</span>
+                                    <span>·</span>
+                                    <span id="bigLuxVal">496 Lux</span>
+                                    <span id="lampModeChip" class="mode-chip">AUTO</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 护眼一键场景 -->
+                    <div class="scene-grid">
+                        <button class="scene-btn" data-scene="focus" type="button">
+                            <span class="scene-title">专注学习</span>
+                            <span class="scene-desc">5200K · 85%</span>
+                        </button>
+                        <button class="scene-btn active" data-scene="auto_eye" type="button">
+                            <span class="scene-title">恒照护眼</span>
+                            <span class="scene-desc">AUTO · 500Lx</span>
+                        </button>
+                        <button class="scene-btn" data-scene="reading" type="button">
+                            <span class="scene-title">暖光阅读</span>
+                            <span class="scene-desc">3800K · 68%</span>
+                        </button>
+                        <button class="scene-btn" data-scene="night" type="button">
+                            <span class="scene-title">助眠夜灯</span>
+                            <span class="scene-desc">2700K · 18%</span>
+                        </button>
+                    </div>
+
+                    <!-- 精密三控滑块 -->
+                    <div class="control-card">
+                        <div class="slider-group">
+                            <div class="slider-label-row">
+                                <span class="slider-label">无级亮度输出（Gamma 2.2 PWM）</span>
+                                <span id="brightSliderVal" class="slider-val">75%</span>
+                            </div>
+                            <input id="brightSlider" class="range-input bright-track" type="range" min="0" max="100" value="75">
+                        </div>
+
+                        <div class="slider-group">
+                            <div class="slider-label-row">
+                                <span class="slider-label">双路色温混光（2700K 暖光 — 6500K 冷白）</span>
+                                <span id="cctSliderVal" class="slider-val">4200 K</span>
+                            </div>
+                            <input id="cctSlider" class="range-input cct-track" type="range" min="2700" max="6500" step="100" value="4200">
+                        </div>
+
+                        <div class="auto-lux-row">
+                            <label class="switch-inline">
+                                <input id="autoLuxToggle" class="toggle-input" type="checkbox" checked>
+                                <span class="toggle-track"></span>
+                                <span>BH1750 恒照度 PID 自动闭环</span>
+                            </label>
+                            <span id="pidErrorPill" class="hud-mono" style="color:#10b981">误差 -4 Lux</span>
+                        </div>
+
+                        <div class="slider-group" id="targetLuxGroup">
+                            <div class="slider-label-row">
+                                <span class="slider-label">目标桌面照度（GB/T 9473 AA 级护眼推荐 500 Lux）</span>
+                                <span id="targetLuxVal" class="slider-val">500 Lux</span>
+                            </div>
+                            <input id="targetLuxSlider" class="range-input lux-track" type="range" min="150" max="800" step="10" value="500">
+                        </div>
+                    </div>
+
+                    <!-- 手势映射配置（带焦点保护，绝不被轮询覆写） -->
+                    <div class="mapping-card">
+                        <div class="slider-label-row">
+                            <span class="slider-label" style="color:#e2e8f0">手势动作自定义映射</span>
+                            <span id="mappingDirtyHint" class="dirty-hint">● 有未保存修改</span>
+                        </div>
+                        <div class="mapping-grid">
+                            <div class="field-group">
+                                <label class="field-label" for="mapOpenPalm">🖐 五指张开</label>
+                                <select id="mapOpenPalm" class="field-select" data-dirty-group="mapping">
+                                    <option value="power_on">开启灯光</option>
+                                    <option value="power_off">关闭灯光</option>
+                                    <option value="toggle_auto">切换恒照度护眼</option>
+                                    <option value="cycle_cct">切换色温档位</option>
+                                </select>
+                            </div>
+                            <div class="field-group">
+                                <label class="field-label" for="mapVictory">✌ V 字手势</label>
+                                <select id="mapVictory" class="field-select" data-dirty-group="mapping">
+                                    <option value="power_off">关闭灯光</option>
+                                    <option value="power_on">开启灯光</option>
+                                    <option value="toggle_auto">切换恒照度护眼</option>
+                                    <option value="cycle_cct">切换色温档位</option>
+                                </select>
+                            </div>
+                        </div>
+                        <button id="saveMappingBtn" class="primary-btn" type="button">保存手势映射</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 右栏：遥测与日志 / 硬件连接 / 扩展·安防 -->
+            <section class="panel">
+                <div class="tab-bar" role="tablist">
+                    <button class="tab-btn active" data-tab="telemetry" type="button">实时遥测</button>
+                    <button class="tab-btn" data-tab="settings" type="button">链路配置</button>
+                    <button class="tab-btn" data-tab="extension" type="button">扩展 · 安防</button>
+                </div>
+
+                <div class="panel-body">
+                    <!-- Tab 1: 实时遥测与事件流 -->
+                    <div class="tab-pane active" id="pane-telemetry">
+                        <div class="metric-grid">
+                            <div class="metric-card">
+                                <div class="metric-label">桌面实测照度</div>
+                                <div id="metricLux" class="metric-value">496 Lux</div>
+                                <div id="metricLuxSub" class="metric-sub">目标 500 Lux · 死区 ±15</div>
+                            </div>
+                            <div class="metric-card">
+                                <div class="metric-label">暖 / 冷 PWM 占空比</div>
+                                <div id="metricPwmSplit" class="metric-value">45% / 30%</div>
+                                <div id="metricPowerEst" class="metric-sub">估算功耗 ~5.4 W</div>
+                            </div>
+                            <div class="metric-card">
+                                <div class="metric-label">最近识别手势</div>
+                                <div id="metricGesture" class="metric-value">无</div>
+                                <div id="metricAction" class="metric-sub">等待交互触发</div>
+                            </div>
+                            <div class="metric-card">
+                                <div class="metric-label">单片机最后回执</div>
+                                <div id="metricAck" class="metric-value">ACK:OK</div>
+                                <div id="metricTransport" class="metric-sub">通道: 仿真模式</div>
+                            </div>
+                        </div>
+
+                        <div class="topo-card">
+                            <div class="metric-label" style="font-weight:700;color:#cbd5e1">硬件通信链路拓扑</div>
+                            <div class="topo-nodes">
+                                <div class="topo-node">
+                                    <div class="topo-node-title">PC 视觉</div>
+                                    <div class="topo-node-state"><span id="topoCamDot" class="dot ok"></span><span id="topoCamTxt">就绪</span></div>
+                                </div>
+                                <span class="topo-arrow">→</span>
+                                <div class="topo-node">
+                                    <div class="topo-node-title">ESP32</div>
+                                    <div class="topo-node-state"><span id="topoEspDot" class="dot warn"></span><span id="topoEspTxt">未配置</span></div>
+                                </div>
+                                <span class="topo-arrow">→</span>
+                                <div class="topo-node">
+                                    <div class="topo-node-title">STM32F407</div>
+                                    <div class="topo-node-state"><span id="topoF407Dot" class="dot warn"></span><span id="topoF407Txt">仿真中</span></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="log-box">
+                            <div class="log-box-head">
+                                <span>系统事件流（最新 120 条）</span>
+                                <button id="clearLogBtn" class="secondary-btn" style="padding:2px 8px;font-size:10.5px" type="button">清空视图</button>
+                            </div>
+                            <div id="logList" class="log-list"></div>
+                        </div>
+                    </div>
+
+                    <!-- Tab 2: 硬件连接与参数配置 -->
+                    <div class="tab-pane" id="pane-settings">
+                        <div class="control-card">
+                            <div class="slider-label-row">
+                                <span style="font-weight:700;color:#e2e8f0">无线网关与串口设置</span>
+                                <span id="configDirtyHint" class="dirty-hint">● 有未保存修改</span>
+                            </div>
+
+                            <div class="field-group">
+                                <label class="field-label" for="esp32UrlInput">ESP32 Wi-Fi 网关地址（选填，留空走 USB 串口）</label>
+                                <input id="esp32UrlInput" class="field-input" data-dirty-group="config" placeholder="例如 http://192.168.1.88">
+                            </div>
+
+                            <div class="field-group">
+                                <label class="field-label" for="serialPortInput">STM32F407 串口（AUTO 为自动扫描）</label>
+                                <input id="serialPortInput" class="field-input" data-dirty-group="config" value="AUTO">
+                            </div>
+
+                            <div class="field-group">
+                                <label class="field-label" for="minConfSlider">手势识别置信度阈值：<span id="minConfVal">0.75</span></label>
+                                <input id="minConfSlider" class="range-input" data-dirty-group="config" type="range" min="0.50" max="0.95" step="0.05" value="0.75">
+                            </div>
+
+                            <div class="field-group">
+                                <label class="field-label" for="cooldownInput">报警推送冷却时间（秒）</label>
+                                <input id="cooldownInput" class="field-input" data-dirty-group="config" type="number" min="10" max="3600" value="60">
+                            </div>
+
+                            <button id="saveConfigBtn" class="primary-btn" type="button">保存配置并持久化</button>
+                        </div>
+
+                        <div class="control-card">
+                            <div style="font-weight:700;color:#e2e8f0">离线仿真快捷调试</div>
+                            <div style="font-size:11.5px;color:#94a3b8">
+                                硬件未到位时，可模拟外部环境光突变或人体离座，验证前端 PID 曲线与护眼逻辑。
+                            </div>
+                            <div class="btn-row">
+                                <button id="simDarkBtn" class="secondary-btn" type="button">模拟环境变暗</button>
+                                <button id="simBrightBtn" class="secondary-btn" type="button">模拟拉窗帘变亮</button>
+                                <button id="simPresenceBtn" class="secondary-btn" type="button">切换有人/离座</button>
+                                <button id="simPinchBtn" class="secondary-btn" type="button">演示捏合调光</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Tab 3: 可选扩展模块（安防联动 + 独立 GPS 防丢节点） -->
+                    <div class="tab-pane" id="pane-extension">
+                        <div class="ext-banner">
+                            当前模块为 <strong>P1 可选扩展功能</strong>：默认待机不干扰台灯日常手势与恒照度主流程，答辩扩展展示时可按需开启。
+                        </div>
+
+                        <div class="control-card">
+                            <div class="slider-label-row">
+                                <span style="font-weight:700;color:#e2e8f0">居家布防与亲人推送</span>
+                                <span id="extArmedBadge" class="mode-chip" style="background:rgba(100,116,139,0.2);color:#cbd5e1;border-color:rgba(148,163,184,0.3)">未布防</span>
+                            </div>
+                            <div class="btn-row">
+                                <button id="armBtn" class="primary-btn" type="button">开启布防</button>
+                                <button id="disarmBtn" class="secondary-btn" type="button">撤防待机</button>
+                            </div>
+                            <div class="btn-row">
+                                <button id="triggerAlarmBtn" class="danger-btn" type="button">手动触发报警</button>
+                                <button id="stopAlarmBtn" class="secondary-btn" type="button">解除蜂鸣报警</button>
+                            </div>
+                            <button id="testNotifyBtn" class="secondary-btn" type="button">发送测试亲人通知（PushPlus / Server酱）</button>
+                            <div style="font-size:11px;color:#94a3b8">
+                                通知回执：<span id="notifyStatusText" class="hud-mono">未发送</span>
+                            </div>
+                        </div>
+
+                        <div class="control-card">
+                            <div class="slider-label-row">
+                                <span style="font-weight:700;color:#e2e8f0">独立便携 GPS 防丢节点（可扩展）</span>
+                                <span id="gpsStatusBadge" class="hud-mono" style="color:#94a3b8">未接入</span>
+                            </div>
+                            <div style="font-size:11.5px;color:#94a3b8">
+                                面向贵重物品的独立电池定位挂件，通过统一物联网接口上报坐标，与插电台灯解耦。
+                            </div>
+                            <div id="gpsLocationText" class="hud-mono" style="background:#090b10;padding:8px 10px;border-radius:8px;border:1px solid var(--border-subtle)">
+                                暂无上报坐标
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+        (function () {
+            var s = document.createElement('script');
+            s.src = window.__SMARTLAMP_STATIC__ + 'js/smartlamp.js';
+            document.body.appendChild(s);
+        })();
+    </script>
+</body>
+</html>

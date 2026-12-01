@@ -1,0 +1,86 @@
+# ==============================================================================
+# SmartLamp v2.0 .gitignore
+# 覆盖：Python / 虚拟环境 / 本地密钥与日志 / 敏感申报 PDF / 嵌入式编译产物 / 本地备份归档
+# ==============================================================================
+
+# --- 敏感申报材料（含个人与学校信息，严禁推入公开仓库） ---
+附件*.pdf
+*申报书*.pdf
+*中期检查表*.pdf
+
+# --- 本地密钥与私有配置（仅跟踪 *.example.* 模板） ---
+.env
+.env.*
+!.env.example
+config/smartlamp_config.json
+firmware/esp32_micropython/config.py
+
+# --- 运行日志与抓拍产出 ---
+smartlamp.log
+smartlamp.err.log
+*.log
+static/snapshots/*
+!static/snapshots/.gitkeep
+
+# --- 本地双留存备份包与临时区（仅保留目录说明与占位符） ---
+backups/*.zip
+backups/*.tar.gz
+backups/*.7z
+archive/backups/*.zip
+archive/backups/*.tar.gz
+archive/backups/*.7z
+archive/temp/*
+!archive/temp/README.md
+!backups/.gitkeep
+
+# --- Python 环境、缓存与测试产物 ---
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+
+# --- STM32 / ESP32 嵌入式编译与构建产物 ---
+build/
+Debug/
+Release/
+*.o
+*.d
+*.obj
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+*.su
+*.cyclo
+*.axf
+*.dep
+*.crf
+*.lnp
+*.sct
+*.uvguix.*
+*.uvoptx.bak
+MDK-ARM/Objects/
+MDK-ARM/Listings/
+MDK-ARM/DebugConfig/
+.pio/
+
+# --- 操作系统、编辑器与 Agent 本地临时状态 ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+.workbuddy/

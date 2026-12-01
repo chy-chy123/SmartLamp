@@ -1,0 +1,112 @@
+# SmartLamp 工作区结构与功能地图（WORKSPACE_MAP.md）
+
+> **正式毕设题目**：《基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统设计》
+> **用途**：供赤鸢兄本人及所有协同 Agent（朱鸢兄 / Codex / DSH / WorkBuddy）在任意新开会话中 10 秒理清项目结构、文件职责、当前状态与权限归属。
+> **维护规则**：每次新增、删除、归档或重构重要模块时，必须同步更新本文件。
+
+---
+
+## 一、顶层目录总览
+
+```text
+SmartLamp/
+├── .gitignore                       # Git 忽略规则（排除敏感申报 PDF、密钥、日志、缓存、编译产物与本地备份包）
+├── .gitattributes                   # 跨平台与多 Agent 协同换行符及二进制资源规则
+├── AGENTS.md                        # 多 Agent 协同军规、八荣八耻、三分支流水线与文件领地红线（必读）
+├── WORKSPACE_MAP.md                 # 本文件：工作区目录层级与全文件功能地图
+├── README.md                        # v1.0 旧版项目运行说明（待随 v2.0 完工后同步）
+├── requirements.txt                 # PC 端 Python 依赖（flask, opencv-python, mediapipe, numpy, pyserial）
+├── app.py                           # PC 端 Flask 主程序入口（待 Codex 按 v2.0 协议重构拆分为 backend/）
+├── templates/                       # Web 控制台 HTML 模板（朱鸢兄专属前端领地）
+├── static/                          # 前端静态资源与抓拍存放目录（css 归前端，snapshots 归后端写入）
+├── config/                          # 本地配置模板与环境变量说明
+├── docs/                            # v2.0 冻结基准文档、任务看板及 v1.0 历史资料
+├── firmware/                        # 下位机固件目录（未来 v2.0 主线为 stm32f407_hal/）
+├── hardware/                        # 3D 打印外壳 OpenSCAD 源码与 STL 模型
+├── scripts/                         # 工程自检与维护脚本
+├── tests/                           # 单元测试目录
+├── backups/                         # 最近 2 次关键修改前备份包（严格限留 2 份）
+├── archive/                         # 长期归档区（超出 2 次的旧备份 + 临时/淘汰产物）
+├── generated-images/                # 早期官网视觉设计素材图（PNG）
+├── .workbuddy/                      # WorkBuddy 历史记忆日志
+└── 附件*.pdf                         # 大创原始申报书与中期检查表 PDF（只读参考）
+```
+
+---
+
+## 二、逐文件功能与状态清单
+
+### 1. 根目录核心与协同入口
+
+| 路径 | 功能说明 | 当前状态 | 负责角色 |
+| :--- | :--- | :--- | :--- |
+| `.gitignore` / `.gitattributes` | Git 忽略规则（屏蔽敏感 PDF、密钥、日志、本地备份包与编译产物）与跨平台换行符规范 | **v2.0 现行规范** | 朱鸢兄维护 |
+| `AGENTS.md` | 多 Agent 协同军规、分支分工（`main` / `assistant` / `backend` / `frontend`）、八荣八耻与验收制度 | **v2.0 现行规范** | 朱鸢兄维护 / 全员遵守 |
+| `WORKSPACE_MAP.md` | 工作区层级树与每个文件的功能说明书 | **v2.0 现行规范** | 朱鸢兄主导 / 全员同步 |
+| `app.py` | PC 端 Flask 服务、摄像头采集、MediaPipe 手势识别、串口/ESP32 控制与报警（v1.0 单文件版） | **待重构** | `assistant` 初版 → `backend`（Codex） |
+| `requirements.txt` | PC 端依赖列表：`flask`、`opencv-python`、`mediapipe`、`numpy`、`pyserial` | **待环境核验** | `assistant` / `backend` |
+| `README.md` | v1.0 原型启动命令与说明（引用旧版 MicroPython 流程） | 待后续同步更新 | `assistant` |
+| `smartlamp.log` / `smartlamp.err.log` | 历史运行控制台输出（日志显示旧版握拳频繁误报问题） | **已纳入 `.gitignore`** | 本地忽略 |
+| `附件2：...申报书.pdf` / `附件4：...中期检查表.pdf` | 原始大学生创新训练项目申报与中期材料（含敏感信息，仅本地留存） | **已纳入 `.gitignore`** | 本地只读 |
+
+### 2. `docs/` 文档与设计规范区
+
+| 路径 | 功能说明 | 当前状态 | 负责角色 |
+| :--- | :--- | :--- | :--- |
+| `docs/V2_硬件架构与完整BOM清单.md` | v2.0 零基础完整硬件架构、双色温+BH1750+雷达+编码器+OLED 采购 BOM、STM32F407 引脚冻结总表与电源红线 | **v2.0 唯一硬件基准** | 朱鸢兄 |
+| `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` 串口帧协议、防误触手势状态机、PID 恒照度算法与 Web REST/SSE 契约 | **v2.0 唯一协议基准** | 朱鸢兄 |
+| `docs/TASK_BOARD.md` | 团队任务看板与发给 DSH / Codex / WorkBuddy 的可执行标准工单 | **v2.0 现行看板** | 朱鸢兄 |
+| `docs/BOM_采购清单.md` | v1.0 早期简化 BOM 清单 | 历史版本（以 `V2_硬件架构...` 为准） | WorkBuddy 整理 |
+| `docs/接线图_接口冻结.md` | v1.0 MicroPython 原型接线说明（未冻结具体 STM32 UART 引脚） | 历史版本（已由 V2 替代） | WorkBuddy 整理 |
+| `docs/交付清单_文件设备连接.md` | v1.0 文件交付说明与旧 `1/2/3` 及 MicroPython 接线指导 | 待按工单 #4 标记/同步 | WorkBuddy |
+| `docs/演示脚本.md` | v1.0 答辩演示流程（仍以旧版 LED/GPS 为主线） | 待按工单 #4 同步为 v2.0 | WorkBuddy |
+| `docs/GPS防丢定位方案.md` | 早期防丢方案说明（v2.0 已调整为“独立便携挂件节点”扩展） | P1 扩展参考 | WorkBuddy |
+| `docs/项目申报书优化稿.md` | 基于大创申报书优化的文字方案 | 参考文档 | WorkBuddy |
+| `docs/代码学习注释.md` | 解释 v1.0 `app.py` 与 `f407_micropython/main.py` 语法与函数的学习笔记 | v1.0 学习资料 | 只读参考 |
+| `docs/superpowers/specs/2026-06-09-smartlamp-mvp-design.md` | 2026-06-09 v1.0 MVP 设计备忘 | 历史记录 | 只读参考 |
+| `docs/superpowers/plans/2026-06-09-smartlamp-mvp-plan.md` | 2026-06-09 v1.0 MVP 实施计划 | 历史记录 | 只读参考 |
+
+### 3. `templates/` 与 `static/` 前端视觉区（朱鸢兄专属领地）
+
+| 路径 | 功能说明 | 当前状态 | 负责角色 |
+| :--- | :--- | :--- | :--- |
+| `templates/index.html` | 新一代“深夜书房 · 暖光科技”v2.0 Web 控制台 HTML 骨架（按赤鸢兄指令暂按兵不动，待后续统一补全逻辑联调） | **v2.0 骨架暂缓中** | 朱鸢兄 |
+| `static/css/smartlamp.css` | 零外网 CDN 依赖的本地深炭暖光样式表与动态光晕变量定义 | **v2.0 样式暂缓中** | 朱鸢兄 |
+| `static/snapshots/` | 报警与手动抓拍截图输出目录（当前为空目录） | 运行期产物目录 | 后端写入 / 前端展示 |
+
+### 4. `firmware/` 下位机固件区
+
+| 路径 | 功能说明 | 当前状态 | 负责角色 |
+| :--- | :--- | :--- | :--- |
+| `firmware/f407_micropython/main.py` | v1.0 STM32F407 MicroPython 固件（存在 `NullPwm` 吞错、阻塞报警等缺陷） | **历史原型（将被 HAL 库替代）** | Codex |
+| `firmware/f407_micropython/README.md` | v1.0 F407 MicroPython 上传和 `L/B/A` 协议说明 | 历史原型文档 | - |
+| `firmware/esp32_micropython/main.py` | v1.0 ESP32 MicroPython Wi-Fi 透传固件（单线程阻塞 `sock.accept` 且存在串口超时错包风险） | **待按 v2.0 协议重构** | Codex |
+| `firmware/esp32_micropython/config.example.py` | ESP32 Wi-Fi 账号密码及 UART/GPS 引脚模板 | 模板文件 | Codex |
+| `firmware/esp32_micropython/README.md` | ESP32 MicroPython 上传与引脚说明 | 待随固件同步 | Codex |
+| `firmware/openmv/main.py` / `README.md` | OpenMV 帧差入侵节点示例脚本与说明 | 预留扩展（暂不接入 P0） | 只读参考 |
+| `firmware/stm32f407_hal/` *(规划中)* | **v2.0 核心目标**：STM32CubeMX + HAL 库 C 语言台灯主控固件（工单 #3 交付） | 待工单 #3 创建 | Codex |
+
+### 5. `hardware/`、`config/`、`scripts/`、`tests/` 工程支撑区
+
+| 路径 | 功能说明 | 当前状态 | 负责角色 |
+| :--- | :--- | :--- | :--- |
+| `config/smartlamp_config.example.json` | 本地配置示例（ESP32 URL、报警冷却、PushPlus/Server酱密钥字段） | 模板有效 | Codex / DSH |
+| `config/README.md` | 本地配置文件与环境变量优先级说明 | 有效 | - |
+| `hardware/openscad/smartlamp_enclosure.scad` | v1.0 参数化外壳源码（单文件合体导出，实测需按真实器件拆件重做） | 待后续按真实 BOM 改版 | 待定 |
+| `hardware/openscad/smartlamp_enclosure.stl` | 上述 `.scad` 导出的整件 STL 模型 | 历史模型 | - |
+| `hardware/openscad/README.md` | OpenSCAD 外壳打印说明 | 历史文档 | - |
+| `scripts/check_project.py` | 项目文件完整性、Python 语法与串口枚举自检脚本 | **待按工单 #1 更新** | DSH |
+| `tests/test_device_protocol.py` | v1.0 协议构建、报警冷却、GPS 解析与 Flask API 单元测试 | **待按工单 #1 修复导入并按 #2 升级** | DSH / Codex |
+| `tests/test_serial_config.py` | 串口自动扫描与环境变量优先级单元测试 | **待按工单 #1 修复导入** | DSH |
+
+### 6. `backups/`、`archive/` 与辅助资产区
+
+| 路径 | 功能说明 | 当前状态 | 负责角色 |
+| :--- | :--- | :--- | :--- |
+| `backups/SmartLamp_before_real_lamp_upgrade_20260609-195715.zip` | 2026-06-09 真实台灯升级前历史备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_docs_before_title_sync_20261124.zip` | 2026-11-24 同步定稿题目前 `TASK_BOARD.md` 与协议文档的备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
+| `archive/backups/SmartLamp_full_backup_20260609-185024.zip` | 最早期完整项目备份（已按“仅留最近 2 次”规则从 `backups/` 轮转归档至此） | **已归档** | - |
+| `archive/temp/README.md` | 临时生成物与淘汰草稿存放区说明文档 | 现行目录 | - |
+| `generated-images/*.png` | 2026-10-16 生成的 7 张视觉概念与界面设计图 | 参考素材 | WorkBuddy |
+| `.workbuddy/memory/2026-10-16.md`、`10-22.md`、`10-23.md` | 过往工作记录（含云上 DSH 部署与 Azure 评估记录） | 历史记忆 | WorkBuddy |
