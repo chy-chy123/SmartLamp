@@ -35,6 +35,7 @@ archive/temp/*
 
 # --- Python 环境、缓存与测试产物 ---
 .venv/
+.deps/
 venv/
 env/
 __pycache__/

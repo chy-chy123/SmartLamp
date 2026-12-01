@@ -1,0 +1,151 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import _smartlamp_test_path
+import app as app_module
+from backend.config_store import ConfigStore
+from backend.device_link import DeviceLink
+from backend.security import SecurityManager
+
+
+class ApiAndConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.config_path = root / "config" / "smartlamp_config.json"
+        self.snapshot_dir = root / "snapshots"
+        self.store = ConfigStore(self.config_path)
+        self.config_patcher = patch("app.ConfigStore", return_value=self.store)
+        self.security_patcher = patch(
+            "app.SecurityManager",
+            side_effect=lambda config_store, logger=None: SecurityManager(
+                config_store,
+                snapshot_dir=self.snapshot_dir,
+                logger=logger,
+            ),
+        )
+        self.device_patcher = patch.object(DeviceLink, "send_command", return_value=False)
+        self.config_patcher.start()
+        self.security_patcher.start()
+        self.device_patcher.start()
+        self.flask_app = app_module.create_app(enable_camera=False)
+        self.flask_app.config.update(TESTING=True)
+        self.client = self.flask_app.test_client()
+
+    def tearDown(self):
+        self.device_patcher.stop()
+        self.security_patcher.stop()
+        self.config_patcher.stop()
+        self.temp_dir.cleanup()
+
+    def test_state_snapshot_matches_frozen_top_level_and_nested_fields(self):
+        response = self.client.get("/api/state")
+        self.assertEqual(response.status_code, 200)
+        state = response.json
+        self.assertEqual(
+            set(state),
+            {"ok", "timestamp", "lamp", "vision", "security", "links", "telemetry_history", "optional_gps", "logs"},
+        )
+        self.assertEqual(
+            set(state["lamp"]),
+            {"power", "brightness", "cct", "mode", "target_lux", "current_lux", "presence", "alarm_active"},
+        )
+        self.assertEqual(
+            set(state["vision"]),
+            {"camera_ready", "fps", "interaction_mode", "detected_gesture", "gesture_progress", "last_triggered_gesture", "last_action", "confidence", "mapping"},
+        )
+        self.assertEqual(
+            set(state["security"]),
+            {"armed", "intrusion_state", "alert_cooldown_seconds", "last_snapshot_url", "last_notification"},
+        )
+        self.assertEqual(
+            set(state["links"]),
+            {"active_transport", "serial_port", "serial_connected", "esp32_url", "esp32_connected", "mcu_last_ack", "mcu_last_telemetry_at", "demo_mode"},
+        )
+        self.assertEqual(set(state["optional_gps"]), {"enabled", "status", "last_location"})
+
+    def test_lamp_api_supports_partial_updates_and_rejects_out_of_range(self):
+        response = self.client.post("/api/lamp", json={"brightness": 82})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["state"]["lamp"]["brightness"], 82)
+        self.assertEqual(response.json["state"]["lamp"]["mode"], "MANUAL")
+        invalid = self.client.post("/api/lamp", json={"cct": 7000})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertFalse(invalid.json["ok"])
+
+    def test_config_persists_partial_merge_and_redacts_secrets(self):
+        self.store.save({"pushplus_token": "push-secret", "serverchan_key": "server-secret"})
+        response = self.client.post("/api/config", json={"esp32_url": "http://192.168.1.88"})
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertNotIn("push-secret", body)
+        self.assertNotIn("server-secret", body)
+        self.assertTrue(response.json["config"]["pushplus_token_configured"])
+        self.assertTrue(response.json["config"]["serverchan_key_configured"])
+        self.assertEqual(response.json["config"]["esp32_url"], "http://192.168.1.88")
+        self.assertEqual(self.store.load()["pushplus_token"], "push-secret")
+        self.assertEqual(self.store.load()["serverchan_key"], "server-secret")
+        self.client.post("/api/config", json={"pushplus_token": ""})
+        self.assertEqual(self.store.load()["pushplus_token"], "push-secret")
+        config_read = self.client.post("/api/config", json={})
+        self.assertEqual(config_read.json["vision"]["min_confidence"], 0.75)
+        self.assertNotIn("push-secret", json.dumps(config_read.json))
+
+    def test_alarm_cooldown_and_security_arm_state(self):
+        first = self.client.post("/api/alarm", json={"active": True, "reason": "test"})
+        second = self.client.post("/api/alarm", json={"active": True, "reason": "repeat"})
+        self.assertEqual(first.status_code, 200)
+        self.assertFalse(first.json["cooldown"])
+        self.assertTrue(second.json["cooldown"])
+        self.assertEqual(first.json["notification"]["mode"], "simulated")
+        armed = self.client.post("/api/security", json={"armed": True})
+        self.assertTrue(armed.json["state"]["security"]["armed"])
+
+    def test_simulated_snapshot_and_snapshot_history(self):
+        captured = self.client.post("/api/snapshot", json={})
+        self.assertEqual(captured.status_code, 200)
+        self.assertTrue(captured.json["url"].endswith(".jpg"))
+        self.assertTrue((self.snapshot_dir / captured.json["url"].split("/")[-1]).exists())
+        history = self.client.get("/api/snapshots")
+        self.assertEqual(len(history.json["snapshots"]), 1)
+
+    def test_simulation_events_and_offline_gesture_progress(self):
+        dark = self.client.post("/api/sim/event", json={"event": "dark"})
+        self.assertEqual(dark.status_code, 200)
+        self.assertEqual(dark.json["state"]["lamp"]["current_lux"], 635)
+        pinch = self.client.post("/api/sim/event", json={"event": "pinch_demo", "brightness": 45})
+        self.assertEqual(pinch.json["state"]["lamp"]["brightness"], 45)
+        progress = self.client.post(
+            "/api/sim/event",
+            json={"event": "gesture", "gesture": "fist_sos", "active": True},
+        )
+        self.assertEqual(progress.json["gesture_progress"], 0.0)
+        released = self.client.post(
+            "/api/sim/event",
+            json={"event": "gesture", "gesture": "fist_sos", "active": False},
+        )
+        self.assertEqual(released.json["gesture_progress"], 0.0)
+        invalid = self.client.post("/api/sim/event", json={"event": "unknown"})
+        self.assertEqual(invalid.status_code, 400)
+        malformed = self.client.post("/api/sim/event", json={"event": ["dark"]})
+        self.assertEqual(malformed.status_code, 400)
+
+    def test_home_and_camera_unavailable_responses(self):
+        self.assertEqual(self.client.get("/").status_code, 200)
+        response = self.client.get("/video_feed")
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(response.json["ok"])
+
+    def test_sse_stream_emits_json_data_event(self):
+        response = self.client.get("/api/stream", buffered=False)
+        first_event = next(response.response).decode("utf-8")
+        self.assertTrue(first_event.startswith("data: "))
+        self.assertIn('"telemetry_history"', first_event)
+        response.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

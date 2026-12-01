@@ -14,17 +14,20 @@ SmartLamp/
 ├── .gitattributes                   # 跨平台与多 Agent 协同换行符及二进制资源规则
 ├── AGENTS.md                        # 多 Agent 协同军规、八荣八耻、三分支流水线与文件领地红线（必读）
 ├── WORKSPACE_MAP.md                 # 本文件：工作区目录层级与全文件功能地图
+├── HANDOFF_WAVE1.md                 # v2.0 第一阶段实测结果与前后端复核交接清单
 ├── README.md                        # v1.0 旧版项目运行说明（待随 v2.0 完工后同步）
-├── requirements.txt                 # PC 端 Python 依赖（flask, opencv-python, mediapipe, numpy, pyserial）
-├── app.py                           # PC 端 Flask 主程序入口（待 Codex 按 v2.0 协议重构拆分为 backend/）
+├── requirements.txt                 # PC 端运行及测试依赖（flask, opencv-python, mediapipe, numpy, pyserial, pytest）
+├── pytest.ini                       # pytest 根路径与 tests/ 发现配置
+├── app.py                           # ≤250 行 Flask 工厂入口，组装 backend 服务
+├── backend/                         # v2.0 配置、协议、仿真、设备、视觉、安防、状态与 API 模块
 ├── templates/                       # Web 控制台 HTML 模板（朱鸢兄专属前端领地）
-├── static/                          # 前端静态资源与抓拍存放目录（css 归前端，snapshots 归后端写入）
+├── static/                          # 前端静态资源（css 保持原样、js 联动逻辑）与抓拍目录
 ├── config/                          # 本地配置模板与环境变量说明
 ├── docs/                            # v2.0 冻结基准文档、任务看板及 v1.0 历史资料
 ├── firmware/                        # 下位机固件目录（未来 v2.0 主线为 stm32f407_hal/）
 ├── hardware/                        # 3D 打印外壳 OpenSCAD 源码与 STL 模型
 ├── scripts/                         # 工程自检与维护脚本
-├── tests/                           # 单元测试目录
+├── tests/                           # v2.0 协议、PID、手势、API/配置及串口单元测试
 ├── backups/                         # 最近 2 次关键修改前备份包（严格限留 2 份）
 ├── archive/                         # 长期归档区（超出 2 次的旧备份 + 临时/淘汰产物）
 ├── generated-images/                # 早期官网视觉设计素材图（PNG）
@@ -43,8 +46,11 @@ SmartLamp/
 | `.gitignore` / `.gitattributes` | Git 忽略规则（屏蔽敏感 PDF、密钥、日志、本地备份包与编译产物）与跨平台换行符规范 | **v2.0 现行规范** | 朱鸢兄维护 |
 | `AGENTS.md` | 多 Agent 协同军规、分支分工（`main` / `assistant` / `backend` / `frontend`）、八荣八耻与验收制度 | **v2.0 现行规范** | 朱鸢兄维护 / 全员遵守 |
 | `WORKSPACE_MAP.md` | 工作区层级树与每个文件的功能说明书 | **v2.0 现行规范** | 朱鸢兄主导 / 全员同步 |
-| `app.py` | PC 端 Flask 服务、摄像头采集、MediaPipe 手势识别、串口/ESP32 控制与报警（v1.0 单文件版） | **待重构** | `assistant` 初版 → `backend`（Codex） |
-| `requirements.txt` | PC 端依赖列表：`flask`、`opencv-python`、`mediapipe`、`numpy`、`pyserial` | **待环境核验** | `assistant` / `backend` |
+| `app.py` | Flask `create_app(enable_camera=None)` 工厂与服务组装，控制入口不超过 250 行 | **v2.0 初版已模块化** | `backend`（Codex） |
+| `backend/` | 配置原子存储、严格 v2 协议、PID 仿真、ESP32/串口链路、手势/摄像头、安防、状态中枢及 REST/SSE API | **v2.0 初版已实现，待后端复核** | `backend`（Codex） |
+| `requirements.txt` | PC 端依赖：`flask`、`opencv-python`、`mediapipe`、`numpy`、`pyserial`、`pytest` | **已更新** | `assistant` / `backend` |
+| `pytest.ini`、`tests/_smartlamp_test_path.py` | pytest 测试发现与本地隔离 Python 的项目路径引导 | **已配置** | `assistant` |
+| `HANDOFF_WAVE1.md` | 第一阶段改动清单、真实验证命令/输出及前后端复核待办 | **已交接** | `assistant` |
 | `README.md` | v1.0 原型启动命令与说明（引用旧版 MicroPython 流程） | 待后续同步更新 | `assistant` |
 | `smartlamp.log` / `smartlamp.err.log` | 历史运行控制台输出（日志显示旧版握拳频繁误报问题） | **已纳入 `.gitignore`** | 本地忽略 |
 | `附件2：...申报书.pdf` / `附件4：...中期检查表.pdf` | 原始大学生创新训练项目申报与中期材料（含敏感信息，仅本地留存） | **已纳入 `.gitignore`** | 本地只读 |
@@ -55,6 +61,8 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `docs/V2_硬件架构与完整BOM清单.md` | v2.0 零基础完整硬件架构、双色温+BH1750+雷达+编码器+OLED 采购 BOM、STM32F407 引脚冻结总表与电源红线 | **v2.0 唯一硬件基准** | 朱鸢兄 |
 | `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` 串口帧协议、防误触手势状态机、PID 恒照度算法与 Web REST/SSE 契约 | **v2.0 唯一协议基准** | 朱鸢兄 |
+| `docs/superpowers/specs/2026-12-01-smartlamp-wave1-design.md` | SmartLamp v2.0 第一阶段模块化设计记录 | **已记录** | `assistant` |
+| `docs/superpowers/plans/2026-12-01-smartlamp-wave1.md` | 第一阶段任务顺序与验收计划 | **已记录** | `assistant` |
 | `docs/TASK_BOARD.md` | 团队任务看板与发给 DSH / Codex / WorkBuddy 的可执行标准工单 | **v2.0 现行看板** | 朱鸢兄 |
 | `docs/BOM_采购清单.md` | v1.0 早期简化 BOM 清单 | 历史版本（以 `V2_硬件架构...` 为准） | WorkBuddy 整理 |
 | `docs/接线图_接口冻结.md` | v1.0 MicroPython 原型接线说明（未冻结具体 STM32 UART 引脚） | 历史版本（已由 V2 替代） | WorkBuddy 整理 |
@@ -72,9 +80,23 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `templates/index.html` | 新一代“深夜书房 · 暖光科技”v2.0 Web 控制台 HTML 骨架（按赤鸢兄指令暂按兵不动，待后续统一补全逻辑联调） | **v2.0 骨架暂缓中** | 朱鸢兄 |
 | `static/css/smartlamp.css` | 零外网 CDN 依赖的本地深炭暖光样式表与动态光晕变量定义 | **v2.0 样式暂缓中** | 朱鸢兄 |
-| `static/snapshots/` | 报警与手动抓拍截图输出目录（当前为空目录） | 运行期产物目录 | 后端写入 / 前端展示 |
+| `static/js/smartlamp.js` | 原生 ES6 前端逻辑：SSE/轮询、灯光及交互模式、三曲线 Canvas、手势演示、配置保护、抓拍/安防/仿真控件 | **v2.0 初版已联动，待朱鸢精修** | `assistant` 初版 → `frontend` |
+| `static/snapshots/` | 报警与手动抓拍截图输出目录（含 `.gitkeep`） | 运行期产物目录 | 后端写入 / 前端展示 |
 
-### 4. `firmware/` 下位机固件区
+### 4. `backend/` v2.0 PC 端服务模块
+
+| 路径 | 功能说明 | 当前状态 | 负责角色 |
+| :--- | :--- | :--- | :--- |
+| `backend/config_store.py` | 本地配置默认值、字段校验、局部合并、原子替换与密钥脱敏 | **v2.0 初版** | `backend`（Codex） |
+| `backend/protocol.py` | v2 `CMD` 编码、自增序号、ACK/ERR/TEL 严格解析 | **v2.0 初版** | `backend`（Codex） |
+| `backend/pid_sim.py` | 可注入时钟的 200ms PID 闭环、仿真事件、双色温 Gamma PWM | **v2.0 初版** | `backend`（Codex） |
+| `backend/device_link.py` | ESP32 HTTP → MCU USB 串口 → 显式 demo_mode 降级、串口遥测读取 | **v2.0 初版** | `backend`（Codex） |
+| `backend/gesture_engine.py` | 21 点手势分类、可注入时钟状态机、MediaPipe 摄像头后台工作线程 | **v2.0 初版** | `backend`（Codex） |
+| `backend/security.py` | P1 布防/运动检测、抓拍历史、通知提供方与冷却 | **v2.0 初版** | `backend`（Codex） |
+| `backend/state.py` | 线程安全快照、遥测/日志环形历史、SSE 数据源 | **v2.0 初版** | `backend`（Codex） |
+| `backend/api.py` | 冻结 HTTP 路由、输入校验、SSE 及无摄像头演示接口 | **v2.0 初版** | `backend`（Codex） |
+
+### 5. `firmware/` 下位机固件区
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
@@ -86,7 +108,7 @@ SmartLamp/
 | `firmware/openmv/main.py` / `README.md` | OpenMV 帧差入侵节点示例脚本与说明 | 预留扩展（暂不接入 P0） | 只读参考 |
 | `firmware/stm32f407_hal/` *(规划中)* | **v2.0 核心目标**：STM32CubeMX + HAL 库 C 语言台灯主控固件（工单 #3 交付） | 待工单 #3 创建 | Codex |
 
-### 5. `hardware/`、`config/`、`scripts/`、`tests/` 工程支撑区
+### 6. `hardware/`、`config/`、`scripts/`、`tests/` 工程支撑区
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
@@ -95,11 +117,14 @@ SmartLamp/
 | `hardware/openscad/smartlamp_enclosure.scad` | v1.0 参数化外壳源码（单文件合体导出，实测需按真实器件拆件重做） | 待后续按真实 BOM 改版 | 待定 |
 | `hardware/openscad/smartlamp_enclosure.stl` | 上述 `.scad` 导出的整件 STL 模型 | 历史模型 | - |
 | `hardware/openscad/README.md` | OpenSCAD 外壳打印说明 | 历史文档 | - |
-| `scripts/check_project.py` | 项目文件完整性、Python 语法与串口枚举自检脚本 | **待按工单 #1 更新** | DSH |
-| `tests/test_device_protocol.py` | v1.0 协议构建、报警冷却、GPS 解析与 Flask API 单元测试 | **待按工单 #1 修复导入并按 #2 升级** | DSH / Codex |
-| `tests/test_serial_config.py` | 串口自动扫描与环境变量优先级单元测试 | **待按工单 #1 修复导入** | DSH |
+| `scripts/check_project.py` | 检查冻结文档/backend/前端 JS、编译 app/backend 并枚举串口 | **v2.0 已更新** | DSH |
+| `tests/test_protocol.py` | v2 CMD/ACK/ERR/TEL 帧与越界测试 | **全套测试之一** | `backend`（Codex） |
+| `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
+| `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |
+| `tests/test_api_and_config.py` | 状态契约、局部更新、密钥脱敏、报警、抓拍、仿真及 SSE 测试 | **全套测试之一** | `backend`（Codex） |
+| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 链路优先级/降级与串口枚举识别测试 | **已升级，无 v1 帧断言** | `backend`（Codex） |
 
-### 6. `backups/`、`archive/` 与辅助资产区
+### 7. `backups/`、`archive/` 与辅助资产区
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
