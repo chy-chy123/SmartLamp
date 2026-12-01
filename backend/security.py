@@ -93,8 +93,10 @@ class SecurityManager:
         cv2.putText(image, f"{lux_text} | {cct_text}", (16, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (245, 245, 245), 1)
         filename = f"snap_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
         path = self.snapshot_dir / filename
-        if not cv2.imwrite(str(path), image):
-            raise OSError(f"OpenCV failed to save snapshot: {path}")
+        ok, encoded = cv2.imencode(".jpg", image)
+        if not ok:
+            raise OSError(f"OpenCV failed to encode snapshot: {path}")
+        path.write_bytes(encoded.tobytes())
         self.last_snapshot_url = f"/static/snapshots/{filename}"
         self._log(f"Snapshot saved: {self.last_snapshot_url}", "INFO")
         return self.last_snapshot_url

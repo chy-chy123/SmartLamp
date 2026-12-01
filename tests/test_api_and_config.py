@@ -145,6 +145,23 @@ class ApiAndConfigTests(unittest.TestCase):
         history = self.client.get("/api/snapshots")
         self.assertEqual(len(history.json["snapshots"]), 1)
 
+    def test_snapshot_and_alarm_write_jpeg_to_unicode_path(self):
+        snapshot_dir = self.snapshot_dir / "抓拍测试"
+        self.flask_app.extensions["smartlamp"]["security"].snapshot_dir = snapshot_dir
+
+        captured = self.client.post("/api/snapshot", json={})
+        self.assertEqual(captured.status_code, 200)
+        alarm = self.client.post("/api/alarm", json={"active": True})
+        self.assertEqual(alarm.status_code, 200)
+
+        urls = (captured.json["url"], alarm.json["state"]["security"]["last_snapshot_url"])
+        self.assertNotEqual(*urls)
+        for url in urls:
+            self.assertRegex(url, r"^/static/snapshots/snap_[0-9_]+\.jpg$")
+            jpeg = (snapshot_dir / url.rsplit("/", 1)[1]).read_bytes()
+            self.assertTrue(jpeg.startswith(b"\xff\xd8"))
+            self.assertTrue(jpeg.endswith(b"\xff\xd9"))
+
     def test_simulation_events_and_offline_gesture_progress(self):
         dark = self.client.post("/api/sim/event", json={"event": "dark"})
         self.assertEqual(dark.status_code, 200)
