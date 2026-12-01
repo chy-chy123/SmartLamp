@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SmartLamp v2.0 · 1:1 真实硬件结构与接线 3D 拆解可视化</title>
+  <title>SmartLamp v2.0 · 实物级硬件 3D 拆解与逐针接线导航仪</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -16,21 +16,22 @@
       <div class="brand-icon">SL</div>
       <div>
         <div class="brand-title">
-          SmartLamp v2.0 硬件 3D 装配拆解图谱
-          <span class="badge-tag">1:1 毫米级实物比例 · 离线可运行</span>
+          SmartLamp v2.0 实物级 3D 拆解与逐针接线导航
+          <span class="badge-tag">Datasheet 核准 · 48 根全量接线</span>
         </div>
-        <div class="brand-sub">透明底座 210×150×58mm · STM32F407 + 双路 20kHz MOSFET + BH1750 + LD2410C + ESP32 真实接线验真</div>
+        <div class="brand-sub">真实模块排针丝印 + 170孔分线排 + 逐根高亮勾选照接 · 双击离线 60fps 运行</div>
       </div>
     </div>
 
     <div class="top-actions">
       <button class="btn" id="btnViewOverview" title="全局全景视角">全局</button>
-      <button class="btn" id="btnViewBase" title="俯视透明底座内部板卡与走线">底座透视</button>
-      <button class="btn" id="btnViewHead" title="近看双色温LED灯头与散热叠层">灯头特写</button>
-      <button class="btn" id="btnViewWiring" title="俯视全系统接线走向">接线俯视</button>
+      <button class="btn" id="btnViewBase" title="俯视透明底座内部全部板卡">底座内景</button>
+      <button class="btn" id="btnViewWiring" title="垂直俯视全系统 48 根接线">接线俯视</button>
+      <button class="btn" id="btnViewHead" title="近看双色温LED灯头叠层">灯头特写</button>
       <button class="btn cyan active" id="btnXray" title="外壳半透明透视模式">X-Ray 透视</button>
+      <button class="btn cyan active" id="btnWiresToggle" title="显示或隐藏全部物理导线">全部导线</button>
       <button class="btn cyan" id="btnLabels" title="显示或隐藏全部3D悬浮部件标注">3D 标注</button>
-      <button class="btn cyan active" id="btnCameraObj" title="显示或隐藏桌面1080P手势摄像头">视觉摄像头</button>
+      <button class="btn cyan active" id="btnCameraObj" title="显示或隐藏桌面1080P手势摄像头">摄像头</button>
       <button class="btn" id="btnTheme" title="切换深色科技 / 浅色白模背景">浅色白模</button>
       <button class="btn" id="btnTogglePanels" title="折叠或展开左右两侧面板">纯净视角</button>
     </div>
@@ -40,97 +41,127 @@
   <aside class="sidebar-left" id="sidebarLeft">
     <div class="panel-header">
       <div class="panel-title">实物采购部件清单</div>
-      <span class="panel-count" id="partsCount">18 件</span>
+      <span class="panel-count" id="partsCount">22 件</span>
     </div>
     <div class="filter-tabs" id="filterTabs">
       <button class="filter-chip active" data-group="all">全部</button>
-      <button class="filter-chip" data-group="head">灯头光源</button>
-      <button class="filter-chip" data-group="arm">折叠灯臂</button>
-      <button class="filter-chip" data-group="shell">外壳机械</button>
       <button class="filter-chip" data-group="core">核心板卡</button>
+      <button class="filter-chip" data-group="power">电源驱动</button>
       <button class="filter-chip" data-group="sensor">面板传感</button>
-      <button class="filter-chip" data-group="power">电源接线</button>
+      <button class="filter-chip" data-group="head">灯头光源</button>
+      <button class="filter-chip" data-group="arm">灯臂</button>
+      <button class="filter-chip" data-group="shell">外壳</button>
     </div>
     <div class="parts-list" id="partsList"></div>
   </aside>
 
-  <!-- 右侧：部件详情 + 通电仿真 + 装机引导 -->
+  <!-- 右侧双模式面板：Tab1 部件详情与工作模拟 / Tab2 逐根勾选照接清单 -->
   <aside class="sidebar-right" id="sidebarRight">
-    <!-- 选中部件工程详情 -->
-    <section class="card">
-      <div class="card-head">
-        <span class="card-title" id="detailTitle">点击任意 3D 部件查看详情</span>
-        <span class="badge-tag" id="detailGroup">硬件总览</span>
-      </div>
-      <div class="kv-grid" id="detailKv">
-        <span class="kv-k">实物型号</span><span class="kv-v">SmartLamp v2.0 整机</span>
-        <span class="kv-k">参考尺寸</span><span class="kv-v mono">底座 210×150×58 mm / 总高 ~370 mm</span>
-        <span class="kv-k">供电架构</span><span class="kv-v">12V 3A 低压直流（绝不碰 220V 市电）</span>
-        <span class="kv-k">冻结总线</span><span class="kv-v mono">TIM2 PWM / I2C1 / USART1·2 / TIM3</span>
-        <span class="kv-k">装配可行性</span><span class="kv-v">所有模块净空间余量 &gt; 40%，走线零打架</span>
-      </div>
-      <div class="tip-box" id="detailTip">
-        💡 <b>装机定心说明</b>：整个台灯只有 <b>3 根细电线</b> 穿过金属灯臂通向灯头；所有开发板和驱动板全平铺在 210×150mm 底座盒里，用 M3 尼龙隔离柱固定、杜邦线直插即可完美落地。
-      </div>
-    </section>
+    <div class="right-tabs">
+      <button class="right-tab-btn active" data-rtab="inspect" id="tabBtnInspect">部件与通电模拟</button>
+      <button class="right-tab-btn" data-rtab="wiring" id="tabBtnWiring">✅ 逐根照接清单 <span class="tab-badge" id="wireDoneBadge">0/48</span></button>
+    </div>
 
-    <!-- 真机通电与工作模拟（对应点火/发射模拟） -->
-    <section class="card">
-      <div class="card-head">
-        <span class="card-title">真机通电与闭环工作模拟</span>
-        <button class="btn green active" id="btnPower" style="padding:3px 9px;font-size:11px;">● 已通电点亮</button>
-      </div>
-
-      <div class="slider-row">
-        <div class="slider-meta">
-          <span>双路 20kHz PWM 亮度（Gamma 2.2）</span>
-          <span class="slider-val" id="valBright">78%</span>
+    <!-- Tab 1: 部件详情 + 通电仿真 + 6步装机引导 -->
+    <div class="right-pane active" id="paneInspect">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title" id="detailTitle">点击任意部件或导线查看详情</span>
+          <span class="badge-tag" id="detailGroup">硬件总览</span>
         </div>
-        <input type="range" id="sliderBright" min="0" max="100" value="78" />
-      </div>
-
-      <div class="slider-row">
-        <div class="slider-meta">
-          <span>双色温混光（2700K 暖 ↔ 6500K 冷）</span>
-          <span class="slider-val" id="valCct">4200 K</span>
+        <div class="kv-grid" id="detailKv">
+          <span class="kv-k">实物核准</span><span class="kv-v">已按 Datasheet 核对全系模块针脚与电平</span>
+          <span class="kv-k">底座净空</span><span class="kv-v mono">204 × 144 × 52 mm（含 170 孔分线面包板）</span>
+          <span class="kv-k">全量导线</span><span class="kv-v mono">51 根点对点真实线（电源/共地/PWM/I2C双线/UART）</span>
+          <span class="kv-k">电平安全</span><span class="kv-v">雷达OUT/ESP32/I2C/EC11 全为 3.3V 安全直连</span>
         </div>
-        <input type="range" id="sliderCct" min="2700" max="6500" step="100" value="4200" />
-      </div>
-
-      <div class="sim-grid">
-        <button class="btn cyan active" id="btnPidSim">⚡ PID 恒照度闭环</button>
-        <button class="btn" id="btnEnvDisturb">🌙 模拟环境骤暗</button>
-        <button class="btn cyan active" id="btnRadarWave">📡 24GHz 雷达波</button>
-        <button class="btn cyan active" id="btnCurrentFlow">✨ PWM 电流流向</button>
-      </div>
-
-      <div class="wire-legend">
-        <button class="wire-pill active" data-wire="all"><span class="dot" style="background:#f5a623"></span>全部接线</button>
-        <button class="wire-pill" data-wire="power"><span class="dot" style="background:#ef4444"></span>12V/5V/GND</button>
-        <button class="wire-pill" data-wire="pwm"><span class="dot" style="background:#facc15"></span>20kHz PWM</button>
-        <button class="wire-pill" data-wire="i2c"><span class="dot" style="background:#a855f7"></span>I2C1 总线</button>
-        <button class="wire-pill" data-wire="uart"><span class="dot" style="background:#38bdf8"></span>UART/雷达</button>
-      </div>
-    </section>
-
-    <!-- 乐高式 6 步装机引导 -->
-    <section class="card">
-      <div class="card-head">
-        <span class="card-title">乐高式现实装机引导</span>
-        <span class="panel-count" id="stepCounter">自由浏览</span>
-      </div>
-      <div class="step-box">
-        <div class="step-header" id="stepTitle">点击“下一步”按真实顺序逐层装机</div>
-        <div class="step-desc" id="stepDesc">
-          按 6 个物理装配阶段逐步高亮对应器件与接线，直接给线下队友当“防烧板装机说明书”使用。
+        <div class="tip-box" id="detailTip">
+          💡 <b>怎么照着接线？</b> 点击右上角 <b>「✅ 逐根照接清单」</b>，点哪根线 3D 里就只高亮那一根线和它两头的针脚，接好一根打个勾，绝不漏线、绝不接反！
         </div>
-        <div class="step-controls">
-          <button class="btn" id="btnStepPrev">上一步</button>
-          <button class="btn primary" id="btnStepNext">开始 / 下一步</button>
-          <button class="btn" id="btnStepReset">重置</button>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">真机通电与闭环模拟</span>
+          <button class="btn green active" id="btnPower" style="padding:3px 9px;font-size:11px;">● 已通电点亮</button>
         </div>
-      </div>
-    </section>
+
+        <div class="slider-row">
+          <div class="slider-meta">
+            <span>双路 20kHz PWM 亮度（Gamma 2.2）</span>
+            <span class="slider-val" id="valBright">78%</span>
+          </div>
+          <input type="range" id="sliderBright" min="0" max="100" value="78" />
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-meta">
+            <span>双色温混光（2700K 暖 ↔ 6500K 冷）</span>
+            <span class="slider-val" id="valCct">4200 K</span>
+          </div>
+          <input type="range" id="sliderCct" min="2700" max="6500" step="100" value="4200" />
+        </div>
+
+        <div class="sim-grid">
+          <button class="btn cyan active" id="btnPidSim">⚡ PID 恒照度</button>
+          <button class="btn" id="btnEnvDisturb">🌙 模拟环境骤暗</button>
+          <button class="btn cyan active" id="btnRadarWave">📡 24GHz 雷达波</button>
+          <button class="btn cyan active" id="btnCurrentFlow">✨ 电流流向粒子</button>
+        </div>
+
+        <div class="wire-legend">
+          <button class="wire-pill active" data-wire="all"><span class="dot" style="background:#f5a623"></span>全部(48)</button>
+          <button class="wire-pill" data-wire="pwr12"><span class="dot" style="background:#ef4444"></span>12V/共地</button>
+          <button class="wire-pill" data-wire="pwr53"><span class="dot" style="background:#f97316"></span>5V/3.3V</button>
+          <button class="wire-pill" data-wire="pwm"><span class="dot" style="background:#facc15"></span>20kHz PWM</button>
+          <button class="wire-pill" data-wire="i2c"><span class="dot" style="background:#a855f7"></span>I2C双线</button>
+          <button class="wire-pill" data-wire="ctrl"><span class="dot" style="background:#38bdf8"></span>UART/传感</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">乐高式 6 步装机引导</span>
+          <span class="panel-count" id="stepCounter">自由浏览</span>
+        </div>
+        <div class="step-box">
+          <div class="step-header" id="stepTitle">按真实防烧板顺序逐层装机</div>
+          <div class="step-desc" id="stepDesc">
+            依次完成配重测压 → 装主控与MOS → 点亮灯头 → 接I2C分线排 → 装ESP32/雷达/旋钮 → 合盖联调。
+          </div>
+          <div class="step-controls">
+            <button class="btn" id="btnStepPrev">上一步</button>
+            <button class="btn primary" id="btnStepNext">开始 / 下一步</button>
+            <button class="btn" id="btnStepReset">重置</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Tab 2: 逐根点对点照接清单（可打勾、可按线聚焦高亮！） -->
+    <div class="right-pane" id="paneWiring">
+      <section class="card wiring-card">
+        <div class="card-head">
+          <span class="card-title">点对点实操接线表（点行聚焦3D）</span>
+          <button class="btn" id="btnClearChecks" style="padding:2px 7px;font-size:10.5px;">清空勾选</button>
+        </div>
+        <div class="wire-progress-bar">
+          <div class="wire-progress-fill" id="wireProgressFill" style="width:0%"></div>
+        </div>
+        <div class="wire-filter-row" id="wireChecklistFilters">
+          <button class="filter-chip active" data-wcat="all">全部</button>
+          <button class="filter-chip" data-wcat="pwr12">12V/地</button>
+          <button class="filter-chip" data-wcat="pwr53">5V/3.3V</button>
+          <button class="filter-chip" data-wcat="pwm">PWM灯线</button>
+          <button class="filter-chip" data-wcat="i2c">I2C双线</button>
+          <button class="filter-chip" data-wcat="ctrl">UART/传感</button>
+        </div>
+        <div class="wire-alert-note">
+          ⚠️ <b>上电前铁律</b>：0.96寸 OLED 有 <code>GND-VCC</code> 与 <code>VCC-GND</code> 两种批次，插线前务必核对实物背面丝印；EC11 的 <code>+</code> 必须接 <code>3.3V</code>！
+        </div>
+        <div class="wiring-checklist" id="wiringChecklist"></div>
+      </section>
+    </div>
   </aside>
 
   <!-- 底部：爆炸拆解控制条与操作指引 -->
@@ -144,19 +175,18 @@
     </div>
 
     <div class="telemetry-strip" id="telemetryStrip">
-      LUX: 500 | W-PWM: 47% | C-PWM: 31% | 5.6W
+      LUX: 500 | W-PWM: 47% | C-PWM: 31% | 6.7W
     </div>
 
     <div class="guide-hint">
-      <span><span class="kbd">左键拖拽</span> 360°旋转</span>
+      <span><span class="kbd">左键</span> 旋转</span>
       <span><span class="kbd">滚轮</span> 缩放</span>
-      <span><span class="kbd">右键</span> 平移</span>
-      <span><span class="kbd">点击部件</span> 高亮与详情</span>
-      <span><span class="kbd">Space</span> 拆解/组装</span>
+      <span><span class="kbd">点击部件/导线</span> 高亮详情</span>
+      <span><span class="kbd">Space</span> 拆解</span>
     </div>
   </footer>
 
-  <!-- 本地离线 Three.js（无需联网，双击 index.html 即可 60fps 运行） -->
+  <!-- 本地离线 Three.js（零联网依赖，双击即开） -->
   <script src="vendor/three.min.js"></script>
   <script src="vendor/OrbitControls.js"></script>
   <script src="app.js"></script>
