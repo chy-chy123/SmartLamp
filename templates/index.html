@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SmartLamp v2.0 · 视觉手势交互与恒照度护眼台灯控制台</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5a623' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6'/%3E%3Cpath d='M10 22h4'/%3E%3Cpath d='M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z'/%3E%3C/svg%3E">
     <script>
         (function () {
             var prefix = window.location.protocol === 'file:' ? '../static/' : '/static/';
@@ -45,6 +46,10 @@
             </div>
 
             <div class="topbar-right">
+                <div id="streamStatusBadge" class="status-badge" title="SSE 实时数据流连接状态">
+                    <span id="dotStream" class="dot warn"></span>
+                    <span id="topStreamState">连接中</span>
+                </div>
                 <div class="status-badge" title="底层硬件链路状态">
                     <span id="dotMcu" class="dot warn"></span>
                     <span id="topMcuState">检测中</span>
@@ -177,9 +182,10 @@
 
                 <div class="panel-body">
                     <!-- 拟物双色温光晕可视化舞台 -->
-                    <div class="lamp-visualizer">
+                    <div id="lampVisualizer" class="lamp-visualizer">
                         <div class="lamp-beam"></div>
                         <div class="desk-reflection"></div>
+                        <span id="alarmBadge" class="alarm-pill hidden">SOS 报警激活中</span>
 
                         <div class="lamp-svg-wrap">
                             <svg class="lamp-svg" viewBox="0 0 180 180" fill="none">
@@ -272,7 +278,7 @@
                                 <span class="slider-label">目标桌面照度（GB/T 9473 AA 级护眼推荐 500 Lux）</span>
                                 <span id="targetLuxVal" class="slider-val">500 Lux</span>
                             </div>
-                            <input id="targetLuxSlider" class="range-input lux-track" type="range" min="150" max="800" step="10" value="500">
+                            <input id="targetLuxSlider" class="range-input lux-track" type="range" min="100" max="800" step="10" value="500">
                         </div>
                     </div>
 
@@ -302,7 +308,10 @@
                                 </select>
                             </div>
                         </div>
-                        <button id="saveMappingBtn" class="primary-btn" type="button">保存手势映射</button>
+                        <div class="dirty-actions">
+                            <button id="saveMappingBtn" class="primary-btn" type="button">保存手势映射</button>
+                            <button id="resetMappingBtn" class="secondary-btn" type="button">放弃修改</button>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -383,9 +392,15 @@
                                 <input id="esp32UrlInput" class="field-input" data-dirty-group="config" placeholder="例如 http://192.168.1.88">
                             </div>
 
-                            <div class="field-group">
-                                <label class="field-label" for="serialPortInput">STM32F407 串口（AUTO 为自动扫描）</label>
-                                <input id="serialPortInput" class="field-input" data-dirty-group="config" value="AUTO">
+                            <div class="field-row-2">
+                                <div class="field-group">
+                                    <label class="field-label" for="serialPortInput">STM32F407 串口</label>
+                                    <input id="serialPortInput" class="field-input" data-dirty-group="config" value="AUTO">
+                                </div>
+                                <div class="field-group">
+                                    <label class="field-label" for="cooldownInput">报警冷却时间（秒）</label>
+                                    <input id="cooldownInput" class="field-input" data-dirty-group="config" type="number" min="10" max="3600" value="60">
+                                </div>
                             </div>
 
                             <div class="field-group">
@@ -394,11 +409,28 @@
                             </div>
 
                             <div class="field-group">
-                                <label class="field-label" for="cooldownInput">报警推送冷却时间（秒）</label>
-                                <input id="cooldownInput" class="field-input" data-dirty-group="config" type="number" min="10" max="3600" value="60">
+                                <label class="field-label" for="notifyProviderSelect">亲人报警推送通道</label>
+                                <select id="notifyProviderSelect" class="field-select" data-dirty-group="config">
+                                    <option value="pushplus">PushPlus</option>
+                                    <option value="serverchan">Server酱 (Turbo)</option>
+                                </select>
                             </div>
 
-                            <button id="saveConfigBtn" class="primary-btn" type="button">保存配置并持久化</button>
+                            <div class="field-row-2">
+                                <div class="field-group">
+                                    <label class="field-label" for="pushplusTokenInput">PushPlus Token（留空不改）</label>
+                                    <input id="pushplusTokenInput" class="field-input" data-dirty-group="config" type="password" autocomplete="new-password" placeholder="未配置（留空仅本地模拟）">
+                                </div>
+                                <div class="field-group">
+                                    <label class="field-label" for="serverchanKeyInput">Server酱 SendKey（留空不改）</label>
+                                    <input id="serverchanKeyInput" class="field-input" data-dirty-group="config" type="password" autocomplete="new-password" placeholder="未配置（留空仅本地模拟）">
+                                </div>
+                            </div>
+
+                            <div class="dirty-actions">
+                                <button id="saveConfigBtn" class="primary-btn" type="button">保存配置并持久化</button>
+                                <button id="resetConfigBtn" class="secondary-btn" type="button">放弃修改</button>
+                            </div>
                         </div>
 
                         <div class="control-card">
@@ -424,7 +456,10 @@
                         <div class="control-card">
                             <div class="slider-label-row">
                                 <span style="font-weight:700;color:#e2e8f0">居家布防与亲人推送</span>
-                                <span id="extArmedBadge" class="mode-chip" style="background:rgba(100,116,139,0.2);color:#cbd5e1;border-color:rgba(148,163,184,0.3)">未布防</span>
+                                <div style="display:flex;align-items:center;gap:6px">
+                                    <span id="extAlarmBadge" class="mode-chip" style="background:rgba(16,185,129,0.12);color:#6ee7b7;border-color:rgba(16,185,129,0.3)">正常待机</span>
+                                    <span id="extArmedBadge" class="mode-chip" style="background:rgba(100,116,139,0.2);color:#cbd5e1;border-color:rgba(148,163,184,0.3)">未布防</span>
+                                </div>
                             </div>
                             <div class="btn-row">
                                 <button id="armBtn" class="primary-btn" type="button">开启布防</button>
@@ -439,6 +474,17 @@
                                 通知回执：<span id="notifyStatusText" class="hud-mono">未发送</span>
                             </div>
                         </div>
+
+                        <section id="snapshotGallery" class="control-card">
+                            <div class="slider-label-row">
+                                <span style="font-weight:700;color:#e2e8f0">安防抓拍回放画廊</span>
+                                <span id="snapshotCountBadge" class="hud-mono">0 张</span>
+                            </div>
+                            <div id="snapshotEmptyHint" class="snapshot-empty">
+                                暂无抓拍记录，点击顶部「抓拍」或触发报警后在此回放
+                            </div>
+                            <div id="snapshotList" class="snapshot-grid"></div>
+                        </section>
 
                         <div class="control-card">
                             <div class="slider-label-row">
