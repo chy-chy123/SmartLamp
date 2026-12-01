@@ -56,8 +56,8 @@ Use the frozen BOM pin table; common ground, logic-level MOSFET inputs only.
 ## PC test
 From project root with a C99 compiler:
 
-    gcc -std=c99 -Wall -Wextra -Werror -I firmware/stm32f407_hal/Core/App tests/test_f407_core.c firmware/stm32f407_hal/Core/App/protocol.c firmware/stm32f407_hal/Core/App/pid_lux.c -lm -o tests/f407_core_test.exe
+    gcc -std=c99 -Wall -Wextra -Werror -DLAMP_PWM_HOST_TEST -I firmware/stm32f407_hal/Core/App tests/test_f407_core.c firmware/stm32f407_hal/Core/App/protocol.c firmware/stm32f407_hal/Core/App/pid_lux.c firmware/stm32f407_hal/Core/App/lamp_pwm.c -lm -o tests/f407_core_test.exe
     ./tests/f407_core_test.exe
 
-Host tests exercise pure parser/PID only; CubeMX build and board tests
+Host tests exercise parser, mode/presence state, PID and the PWM calculation; CubeMX build and board tests
 are separate acceptance steps.

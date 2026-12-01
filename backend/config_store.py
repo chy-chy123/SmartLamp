@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from threading import RLock
@@ -30,6 +31,27 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 SECRET_FIELDS = {"pushplus_token", "serverchan_key"}
 CONFIG_FIELDS = set(DEFAULT_CONFIG)
+
+
+def parse_esp32_endpoint(value: str) -> tuple[str, int] | None:
+    """Parse the existing configuration field into the raw TCP destination."""
+    if not isinstance(value, str):
+        raise ValueError("esp32_url must be a string")
+    if not value:
+        return None
+    message = "esp32_url must be a host or tcp://host[:port] with port 1–65535"
+    if any(ch.isspace() or ord(ch) < 32 for ch in value) or any(ch in value for ch in "@?#"):
+        raise ValueError(message)
+    try:
+        parsed = urlsplit(value if "://" in value else "tcp://" + value)
+        host, port = parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    if (parsed.scheme not in {"tcp", "http"} or not host
+            or not re.fullmatch(r"[a-zA-Z0-9._:-]+", host)
+            or parsed.netloc.endswith(":") or parsed.path not in {"", "/"} or port == 0):
+        raise ValueError(message)
+    return host, 9000 if port is None or (parsed.scheme == "http" and port == 80) else port
 
 
 class ConfigStore:
@@ -126,15 +148,7 @@ class ConfigStore:
             raise ValueError("notification_provider must be pushplus or serverchan")
         if config["interaction_mode"] not in {"gesture", "manual", "auto"}:
             raise ValueError("interaction_mode must be gesture, manual, or auto")
-        url = config["esp32_url"]
-        if not isinstance(url, str):
-            raise ValueError("esp32_url must be a string")
-        if url:
-            parsed = urlsplit(url)
-            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                    or parsed.username or parsed.password or parsed.query or parsed.fragment
-                    or parsed.path not in {"", "/"}):
-                raise ValueError("esp32_url must be an HTTP origin without credentials")
+        parse_esp32_endpoint(config["esp32_url"])
         if not isinstance(config["serial_port"], str) or not config["serial_port"]:
             raise ValueError("serial_port must be a non-empty string")
         if any(not isinstance(config[field], str) for field in SECRET_FIELDS):

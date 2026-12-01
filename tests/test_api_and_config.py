@@ -1,12 +1,14 @@
 import json
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
 import _smartlamp_test_path
 import app as app_module
-from backend.config_store import ConfigStore
+from backend.config_store import ConfigStore, parse_esp32_endpoint
 from backend.device_link import DeviceLink
 from backend.security import SecurityManager
 
@@ -109,6 +111,51 @@ class ApiAndConfigTests(unittest.TestCase):
         self.assertFalse(result["sent"])
         self.assertNotIn("secret-123", json.dumps(result))
 
+    def test_esp32_tcp_endpoint_validation(self):
+        for value in ("192.168.1.88", "192.168.1.88:9000", "tcp://192.168.1.88:9000",
+                      "http://192.168.1.88", "http://192.168.1.88:80"):
+            self.assertEqual(parse_esp32_endpoint(value), ("192.168.1.88", 9000))
+        self.assertEqual(parse_esp32_endpoint("127.0.0.1:19000"), ("127.0.0.1", 19000))
+        for invalid in ("http://u:p@host", "tcp://host:0", "host:65536", "host:abc", "host/path"):
+            self.assertEqual(self.client.post("/api/config", json={"esp32_url": invalid}).status_code, 400)
+
+    def test_camera_callbacks_do_not_wait_for_transport_or_notification(self):
+        entered = threading.Event()
+        notified = threading.Event()
+        release = threading.Event()
+
+        def slow_send(*args):
+            entered.set()
+            release.wait(2)
+            return False
+
+        def slow_notify(*args):
+            notified.set()
+            release.wait(2)
+            return {"sent": True}
+
+        with patch.dict("os.environ", {"SMARTLAMP_DISABLE_CAMERA": "0"}):
+            services = app_module.create_app(enable_camera=True).extensions["smartlamp"]
+        camera = services["camera"]
+        device = services["device"]
+        self.addCleanup(device.close)
+        try:
+            with patch.object(device, "send_command", side_effect=slow_send), patch.object(
+                services["security"], "dispatch_notification", side_effect=slow_notify
+            ):
+                device.start()
+                began = time.monotonic()
+                camera.on_update(pinch_brightness=42)
+                self.assertLess(time.monotonic() - began, 0.05)
+                self.assertTrue(entered.wait(1))
+                began = time.monotonic()
+                camera.on_trigger("fist_sos")
+                self.assertLess(time.monotonic() - began, 0.05)
+                self.assertTrue(notified.wait(1))
+                self.assertTrue(services["hub"].get_snapshot()["lamp"]["alarm_active"])
+        finally:
+            release.set()
+
     def test_config_persists_partial_merge_and_redacts_secrets(self):
         self.store.save({"pushplus_token": "push-secret", "serverchan_key": "server-secret"})
         response = self.client.post("/api/config", json={"esp32_url": "http://192.168.1.88"})
@@ -165,7 +212,7 @@ class ApiAndConfigTests(unittest.TestCase):
     def test_simulation_events_and_offline_gesture_progress(self):
         dark = self.client.post("/api/sim/event", json={"event": "dark"})
         self.assertEqual(dark.status_code, 200)
-        self.assertEqual(dark.json["state"]["lamp"]["current_lux"], 635)
+        self.assertEqual(dark.json["state"]["lamp"]["current_lux"], round(35 + 800 * 0.75 ** 2.2))
         pinch = self.client.post("/api/sim/event", json={"event": "pinch_demo", "brightness": 45})
         self.assertEqual(pinch.json["state"]["lamp"]["brightness"], 45)
         progress = self.client.post(
@@ -199,7 +246,7 @@ class ApiAndConfigTests(unittest.TestCase):
     def test_fist_sos_gesture_updates_last_action_and_triggers_alarm(self):
         clock = iter([10.0, 12.0])
         real_gsm = app_module.GestureStateMachine
-        with patch("app.GestureStateMachine", side_effect=lambda: real_gsm(now=lambda: next(clock))):
+        with patch("app.GestureStateMachine", side_effect=lambda **kw: real_gsm(now=lambda: next(clock), **kw)):
             test_app = app_module.create_app(enable_camera=False)
             test_app.config.update(TESTING=True)
             client = test_app.test_client()
@@ -216,7 +263,7 @@ class ApiAndConfigTests(unittest.TestCase):
     def test_pinch_dim_respects_interaction_mode_gate(self):
         clock = iter([10.0, 10.4, 10.8, 11.0, 11.4])
         real_gsm = app_module.GestureStateMachine
-        with patch("app.GestureStateMachine", side_effect=lambda: real_gsm(now=lambda: next(clock))):
+        with patch("app.GestureStateMachine", side_effect=lambda **kw: real_gsm(now=lambda: next(clock), **kw)):
             test_app = app_module.create_app(enable_camera=False)
             test_app.config.update(TESTING=True)
             client = test_app.test_client()

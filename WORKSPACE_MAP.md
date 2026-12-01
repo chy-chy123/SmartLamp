@@ -94,7 +94,7 @@ SmartLamp/
 | `backend/config_store.py` | 本地配置默认值、字段校验、局部合并、原子替换与密钥脱敏 | **v2.0 已验收** | `backend`（Codex） |
 | `backend/protocol.py` | v2 `CMD` 编码、自增序号、ACK/ERR/TEL 严格解析 | **v2.0 已验收** | `backend`（Codex） |
 | `backend/pid_sim.py` | 可注入时钟的 200ms PID 闭环、仿真事件、双色温 Gamma PWM | **v2.0 已验收** | `backend`（Codex） |
-| `backend/device_link.py` | ESP32 HTTP → MCU USB 串口 → 显式 demo_mode 降级、串口遥测读取与心跳告警去重 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/device_link.py` | ESP32 TCP 长连接 → USB 串口 → Demo，序号应答、实时遥测、心跳熔断与异步发令队列 | **v2.0 已验收** | `backend`（Codex） |
 | `backend/gesture_engine.py` | 21 点手势分类、可注入时钟状态机、MediaPipe 摄像头后台工作线程 | **v2.0 已验收** | `backend`（Codex） |
 | `backend/security.py` | P1 布防/运动检测、Unicode 路径安全抓拍历史、通知提供方校验与冷却 | **v2.0 已验收** | `backend`（Codex） |
 | `backend/state.py` | 线程安全快照、遥测/日志环形历史、SSE 数据源 | **v2.0 已验收** | `backend`（Codex） |
@@ -106,7 +106,7 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `firmware/f407_micropython/main.py` | v1.0 STM32F407 MicroPython 固件（存在 `NullPwm` 吞错、阻塞报警等缺陷） | **历史原型（将被 HAL 库替代）** | Codex |
 | `firmware/f407_micropython/README.md` | v1.0 F407 MicroPython 上传和 `L/B/A` 协议说明 | 历史原型文档 | - |
-| `firmware/esp32_micropython/main.py` | v2.0 ESP32 HTTP/JSON 与 UART ACK/TEL 透传网关 | **应用层已重构，待实体联调** | Codex |
+| `firmware/esp32_micropython/main.py` | v2.0 ESP32 TCP:9000 与 UART 原样透传网关 | **应用层已重构，待实体联调** | Codex |
 | `firmware/esp32_micropython/config.example.py` | ESP32 Wi-Fi 账号密码及 UART/GPS 引脚模板 | 模板文件 | Codex |
 | `firmware/esp32_micropython/README.md` | ESP32 MicroPython v2.0 上传、引脚与网关接口说明 | 待实体联调 | Codex |
 | `firmware/openmv/main.py` / `README.md` | OpenMV 帧差入侵节点示例脚本与说明 | 预留扩展（暂不接入 P0） | 只读参考 |
@@ -127,7 +127,7 @@ SmartLamp/
 | `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_api_and_config.py` | 状态契约、局部更新、密钥脱敏、报警、抓拍、仿真及 SSE 测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 链路优先级/降级、心跳告警去重与串口枚举识别测试 | **44 项 Python 单测全绿** | `backend`（Codex） / 朱鸢兄 |
-| `tests/test_f407_core.c` | STM32F407 `protocol.c` 与 `pid_lux.c` 主机侧 C99 单元测试 | **已通过 `ziglang cc -std=c99 -Wall -Wextra -Werror` 实编全绿** | `backend`（Codex） / 朱鸢兄 |
+| `tests/test_f407_core.c` | STM32F407 协议、在席状态、PID 与 PWM 主机侧 C99 单元测试 | **已通过 `ziglang cc -std=c99 -Wall -Wextra -Werror` 实编全绿** | `backend`（Codex） / 朱鸢兄 |
 
 ### 7. `backups/`、`archive/` 与辅助资产区
 

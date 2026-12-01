@@ -83,8 +83,15 @@ def classify_landmarks(landmarks_21: Sequence) -> GestureDetection:
     pinch_ratio = _distance(points[4], points[8]) / palm_size
 
     curled = all(angle < 150 for angle in finger_angles.values())
-    thumb_near_index = _distance(points[4], points[5]) / palm_size < 0.65
-    if curled and thumb_near_index:
+    thumb_extended_up = thumb_angle > 150 and points[4][1] < points[2][1] - 0.03
+    cx = (points[0][0] + points[9][0]) * 0.5
+    cy = (points[0][1] + points[9][1]) * 0.5
+    in_roi = 0.15 <= cx <= 0.85 and 0.15 <= cy <= 0.85
+    tucked = all(_distance(points[tip], points[0]) <= 1.05 * _distance(points[pip], points[0])
+                 for tip, pip in ((8, 6), (12, 10), (16, 14), (20, 18)))
+    thumb_tucked = (_distance(points[4], points[5]) / palm_size < 0.60
+                    or _distance(points[4], points[6]) / palm_size < 0.55)
+    if in_roi and not thumb_extended_up and all(a < 115 for a in finger_angles.values()) and tucked and thumb_tucked:
         return GestureDetection("fist_sos")
     if pinch_ratio <= 0.5 and finger_angles["middle"] > 145:
         brightness = round(5 + 95 * max(0.0, min(1.0, (pinch_ratio - 0.05) / 0.45)))
@@ -103,11 +110,7 @@ def classify_landmarks(landmarks_21: Sequence) -> GestureDetection:
     if all(angle > 155 for angle in finger_angles.values()) and thumb_angle > 150:
         return GestureDetection("open_palm")
 
-    if (
-        thumb_angle > 150
-        and points[4][1] < points[2][1] - 0.03
-        and curled
-    ):
+    if thumb_extended_up and curled:
         return GestureDetection("thumb_up")
     return GestureDetection(None)
 
@@ -119,11 +122,14 @@ class GestureStateMachine:
         cooldown_seconds: float = 1.2,
         pinch_alpha: float = 0.35,
         pinch_interval_seconds: float = 0.125,
+        dropout_tolerance_seconds: float = 0.15,
     ):
         self.now = now
         self.cooldown_seconds = cooldown_seconds
         self.pinch_alpha = pinch_alpha
         self.pinch_interval_seconds = pinch_interval_seconds
+        self.dropout_tolerance_seconds = dropout_tolerance_seconds
+        self._missing_since: float | None = None
         self._candidate: str | None = None
         self._started_at: float | None = None
         self._last_trigger_at = float("-inf")
@@ -142,7 +148,15 @@ class GestureStateMachine:
         current_time = self.now() if now is None else now
         if gesture is not None and gesture not in GESTURES:
             raise ValueError(f"Unknown gesture: {gesture}")
-        if gesture != self._candidate:
+        if self._candidate is not None and gesture is None and self.dropout_tolerance_seconds > 0:
+            if self._missing_since is None:
+                self._missing_since = current_time
+            if current_time - self._missing_since <= self.dropout_tolerance_seconds:
+                return GestureUpdate(self._candidate, self.progress, None, None)
+        if self._missing_since is not None and current_time - self._missing_since > self.dropout_tolerance_seconds:
+            self._candidate = None
+        self._missing_since = None
+        if gesture != self._candidate or gesture is None:
             self._candidate = gesture
             self._started_at = current_time if gesture is not None else None
             self._triggered_for = None

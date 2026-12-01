@@ -16,8 +16,8 @@ class PidSimulator:
         self.brightness = 75
         self.cct = 4200
         self.target_lux = 500
-        self.current_lux = 120 + self.brightness * 8
         self.ambient_lux = 120
+        self.current_lux = self._measure_lux()
         self.mode = "AUTO"
         self.presence = True
         self.alarm = False
@@ -52,6 +52,8 @@ class PidSimulator:
         if unknown:
             raise ValueError(f"Unknown lamp fields: {', '.join(sorted(unknown))}")
         with self._lock:
+            defaults = {"FOCUS": {"cct": 5200, "target_lux": 600}, "NIGHT": {"cct": 2700, "brightness": 18}}
+            updates = {**defaults.get(updates.get("mode"), {}), **updates}
             if "power" in updates:
                 self.power = bool(updates["power"])
             if "brightness" in updates:
@@ -90,11 +92,10 @@ class PidSimulator:
     def pwm_split(self) -> dict[str, float]:
         with self._lock:
             alpha = (self.cct - 2700) / (6500 - 2700)
-            warm_linear = self.brightness * (1.0 - alpha)
-            cool_linear = self.brightness * alpha
+            total = 100.0 * self._flux()
             return {
-                "warm": 100.0 * (warm_linear / 100.0) ** 2.2,
-                "cool": 100.0 * (cool_linear / 100.0) ** 2.2,
+                "warm": total * (1.0 - alpha),
+                "cool": total * alpha,
             }
 
     def telemetry(self) -> dict[str, int | bool | str]:
@@ -122,7 +123,7 @@ class PidSimulator:
 
     def _step(self) -> None:
         self.current_lux = self._measure_lux()
-        if self.mode == "AUTO" and self.power:
+        if self.mode in {"AUTO", "FOCUS"} and self.power:
             error = self.target_lux - self.current_lux
             if abs(error) >= DEADBAND_LUX:
                 delta = (
@@ -135,6 +136,9 @@ class PidSimulator:
             self._previous_error = error
         self.current_lux = self._measure_lux()
 
+    def _flux(self) -> float:
+        return (self.brightness / 100.0) ** 2.2 if self.power else 0.0
+
     def _measure_lux(self) -> float:
-        lamp_lux = self.brightness * 8 if self.power else 0
+        lamp_lux = 800.0 * self._flux()
         return max(0.0, self.ambient_lux + lamp_lux)

@@ -43,6 +43,8 @@ bool protocol_parse(LampState *s, const char *line, char *reply, size_t cap) {
         for (i=0; i<4 && strcmp(arg,protocol_mode_name((LampMode)i)); ++i) {}
         if (i==4) {error="OUT_OF_RANGE"; goto fail;}
         s->mode=(LampMode)i;
+        if(s->mode==FOCUS){s->cct=5200;s->target_lux=600;}
+        if(s->mode==NIGHT){s->cct=2700;s->bright=18;}
     } else {
         uint32_t low=0, high=1;
         if (!strcmp(cmd,"BRIGHT")) high=100;
@@ -53,7 +55,7 @@ bool protocol_parse(LampState *s, const char *line, char *reply, size_t cap) {
         int valid=number(arg,&value);
         if (valid < 0) goto fail;
         if (!valid || value<low || value>high) {error="OUT_OF_RANGE";goto fail;}
-        if (!strcmp(cmd,"POWER")) s->power=(bool)value;
+        if (!strcmp(cmd,"POWER")) {s->power=(bool)value;s->manual_power_changed=true;}
         else if (!strcmp(cmd,"BRIGHT")) {s->bright=(uint16_t)value;s->mode=MANUAL;}
         else if (!strcmp(cmd,"CCT")) s->cct=(uint16_t)value;
         else if (!strcmp(cmd,"TARGET_LUX")) s->target_lux=(uint16_t)value;
@@ -91,4 +93,27 @@ int protocol_telemetry(const LampState *s,char *buf,size_t cap) {
     return snprintf(buf,cap,"TEL:power=%u,bright=%u,cct=%u,lux=%u,target_lux=%u,mode=%s,presence=%u,alarm=%u,armed=%u\n",
         (unsigned)s->power,(unsigned)s->bright,(unsigned)s->cct,(unsigned)s->lux,(unsigned)s->target_lux,
         protocol_mode_name(s->mode),(unsigned)s->presence,(unsigned)s->alarm,(unsigned)s->armed);
+}
+
+void presence_on_manual_power(PresenceCtrl *c) {
+    c->timing=false;c->auto_off_by_presence=false;
+}
+bool presence_step(LampState *s,PresenceCtrl *c,bool present,uint32_t now) {
+    if(s->manual_power_changed) {
+        presence_on_manual_power(c);s->manual_power_changed=false;
+    }
+    bool changed=s->presence!=present;
+    s->presence=present;
+    if(present) {
+        c->timing=false;
+        if(!s->power && c->auto_off_by_presence) {
+            s->power=true;c->auto_off_by_presence=false;return true;
+        }
+    } else if(s->power) {
+        if(!c->timing) {c->timing=true;c->absent_since=now;}
+        if(now-c->absent_since>=PRESENCE_OFF_DELAY_MS) {
+            s->power=false;c->timing=false;c->auto_off_by_presence=true;return true;
+        }
+    }
+    return changed;
 }

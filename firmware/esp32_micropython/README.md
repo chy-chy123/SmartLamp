@@ -1,16 +1,13 @@
-# ESP32 MicroPython v2.0 gateway
+# ESP32 MicroPython v2.0 TCP gateway
 
-Copy config.example.py to config.py locally, set Wi-Fi credentials, and upload
-both config.py and main.py to the ESP32. Connect TX GPIO17 to F407 PA3,
-RX GPIO16 to PA2, and common GND; 115200 8N1. Confirm board pin availability
-before wiring. No GPS is used by the lamp gateway.
+Copy config.example.py to config.py, fill Wi-Fi credentials and upload it
+with main.py. Wire TX GPIO17 to F407 PA3, RX GPIO16 to PA2, common GND;
+UART runs at 115200 8N1. Verify your board's pin availability.
 
-The LAN HTTP service uses POST /api/lamp (power, brightness, cct, mode,
-target_lux), POST /api/alarm (active), POST /api/security (armed), GET
-/api/state (PING). It validates fields before sending CMD frames, correlates
-each MCU ACK/ERR with its own sequence, and returns the matching ACK and
-latest fresh TEL line in a JSON gateway envelope. Timeout/rejection is an
-explicit HTTP failure; no cached ACK is accepted as success. The PC Web
-API continues to expose its existing frozen state schema.
-Keep the prototype on a trusted isolated LAN; do not expose port 80 to the internet.
-Hardware and MicroPython runtime testing are required before deployment.
+Set the PC's existing esp32_url to tcp://<ESP32-IP>:9000 or <ESP32-IP>.
+The ESP32 listens on TCP_PORT (default 9000), replacing the previous
+client whenever a new client connects. It forwards ASCII CMD lines
+and sends back ACK, ERR and TEL unchanged; sequence validation is
+end-to-end on the PC. There is no HTTP listener on the gateway.
+Wi-Fi reconnect attempts are spaced five seconds apart. Keep port 9000
+on a trusted LAN and do not forward it to the Internet.

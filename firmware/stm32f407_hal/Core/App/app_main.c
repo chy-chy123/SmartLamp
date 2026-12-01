@@ -28,6 +28,7 @@ typedef struct {
 static Link links[2];
 static LampState state={.power=true,.bright=75,.cct=4200,.target_lux=500,.mode=AUTO};
 static LampPwm pwm;
+static PresenceCtrl presence_ctrl;
 static OledUi oled;
 static PidLux pid;
 static uint32_t lux_at,oled_at,button_at;
@@ -140,22 +141,31 @@ static void local_controls(uint32_t now) {
         state.mode=state.mode==AUTO?MANUAL:AUTO;
         pid_lux_reset(&pid,state.bright);button_long=true;mark_dirty();
     }
-    if(!down && button_down && !button_long && now-button_at>=30) {state.power=!state.power;mark_dirty();}
+    if(!down && button_down && !button_long && now-button_at>=30) {state.power=!state.power;presence_on_manual_power(&presence_ctrl);mark_dirty();}
     button_down=down;
     bool present=HAL_GPIO_ReadPin(GPIOB,GPIO_PIN_12)==GPIO_PIN_SET;
-    if(present!=state.presence){state.presence=present;mark_dirty();}
+    if(presence_step(&state,&presence_ctrl,present,now))mark_dirty();
 }
 void app_main_tick(void) {
     uint32_t now=HAL_GetTick();
+    LampState before=state;
     for(unsigned i=0;i<2;++i){drain(&links[i]);flush_ack(&links[i]);}
     local_controls(now);
+    bool control_changed=before.power!=state.power || before.bright!=state.bright
+                      || before.cct!=state.cct || before.mode!=state.mode;
+    if(before.power!=state.power)pid_lux_reset(&pid,state.bright);
+    uint32_t ramp=300u;
     if(now-lux_at>=200) {
         lux_at=now;
         if(!sensor_ready) {sensor_ready=bh1750_init(&hi2c1)==HAL_OK;if(!sensor_ready)++io_errors;}
         else if(bh1750_read(&hi2c1,&state.lux)!=HAL_OK){sensor_ready=false;++io_errors;}
-        else if(state.power && state.mode==AUTO)state.bright=(uint16_t)(pid_lux_step(&pid,state.target_lux,state.lux)+0.5f);
+        else if(!control_changed && state.power && (state.mode==AUTO || state.mode==FOCUS)) {
+            uint16_t previous=state.bright;
+            state.bright=(uint16_t)(pid_lux_step(&pid,state.target_lux,state.lux)+0.5f);
+            if(state.bright!=previous)ramp=120u;
+        }
     }
-    lamp_pwm_set(&pwm,state.power,state.bright,state.cct);
+    lamp_pwm_set_ramp(&pwm,state.power,state.bright,state.cct,ramp);
     lamp_pwm_tick(&pwm);
     alarm_mgr_tick(state.alarm,state.armed);
     if(links[0].tel_dirty || links[1].tel_dirty || now-links[0].tel_at>=1000u || now-links[1].tel_at>=1000u) {

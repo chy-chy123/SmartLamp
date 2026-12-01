@@ -1,3 +1,4 @@
+import math
 import unittest
 
 import _smartlamp_test_path
@@ -63,12 +64,28 @@ class LandmarkClassificationTests(unittest.TestCase):
         points[4] = (0.31, 0.25, 0.0)
         self.assertEqual(classify_landmarks(points).gesture, "thumb_up")
 
+    def test_relaxed_fingers_do_not_trigger_sos(self):
+        points = _landmarks()
+        for mcp, pip, tip in ((5, 6, 8), (9, 10, 12), (13, 14, 16), (17, 18, 20)):
+            x, y, _ = points[pip]
+            points[tip] = (x + 0.10 * math.sin(math.radians(130)),
+                           y + 0.10 * math.cos(math.radians(130)), 0)
+        points[4] = points[5]
+        self.assertNotEqual(classify_landmarks(points).gesture, "fist_sos")
+
     def test_classifies_fist_sos(self):
         points = _landmarks()
         for mcp, pip, tip, _ in ((5, 6, 8, 0), (9, 10, 12, 0), (13, 14, 16, 0), (17, 18, 20, 0)):
             _curl(points, mcp, pip, tip)
+            points[tip] = (points[mcp][0] * 0.5 + 0.25, 0.60, 0)
         points[4] = points[5]
         self.assertEqual(classify_landmarks(points).gesture, "fist_sos")
+        edge = [(x - 0.4, y, z) for x, y, z in points]
+        self.assertNotEqual(classify_landmarks(edge).gesture, "fist_sos")
+        x, y, _ = points[5]
+        points[1] = (x, y + 0.08, 0)
+        points[2] = (x, y + 0.05, 0)
+        self.assertEqual(classify_landmarks(points).gesture, "thumb_up")
 
 
 class GestureStateMachineTests(unittest.TestCase):
@@ -88,9 +105,19 @@ class GestureStateMachineTests(unittest.TestCase):
         held = self.machine.update("fist_sos", now=1.0)
         self.assertIsNone(held.triggered)
         self.assertAlmostEqual(held.progress, 1.0 / 1.8)
-        released = self.machine.update(None, now=1.01)
+        missed = self.machine.update(None, now=1.01)
+        self.assertEqual(missed.progress, held.progress)
+        self.assertIsNone(missed.triggered)
+        released = self.machine.update(None, now=1.21)
         self.assertEqual(released.progress, 0.0)
         self.assertIsNone(released.gesture)
+
+    def test_short_dropout_preserves_hold_without_triggering_on_missing_frame(self):
+        self.machine.update("fist_sos", now=0)
+        held = self.machine.update("fist_sos", now=1.75)
+        self.assertEqual(self.machine.update(None, now=1.76).progress, held.progress)
+        self.assertIsNone(self.machine.update(None, now=1.81).triggered)
+        self.assertEqual(self.machine.update("fist_sos", now=1.84).triggered, "fist_sos")
 
     def test_fist_sos_triggers_at_1_8_seconds(self):
         self.machine.update("fist_sos", now=0.0)

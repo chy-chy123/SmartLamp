@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 
@@ -48,24 +49,20 @@ def create_app(enable_camera=None):
     }
     hub.attach_device_link(device)
     hub.attach_security(security)
+    notify_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="smartlamp-notify")
 
-    def send_lamp_updates(updates: dict) -> None:
-        command_builders = {
-            "power": builder.build_power,
-            "brightness": builder.build_brightness,
-            "cct": builder.build_cct,
-            "mode": builder.build_mode,
-            "target_lux": builder.build_target_lux,
+    def send_lamp_updates(updates: dict, *, queued=False) -> None:
+        commands = {
+            "power": builder.build_power, "brightness": builder.build_brightness,
+            "cct": builder.build_cct, "mode": builder.build_mode, "target_lux": builder.build_target_lux,
         }
-        for field in ("power", "brightness", "cct", "target_lux", "mode"):
-            if field not in updates:
-                continue
-            value = updates[field]
-            try:
-                make_frame = command_builders[field]
-            except KeyError as exc:
-                raise ValueError(f"Unsupported lamp field: {field}") from exc
-            device.send_command(make_frame(value))
+        # BRIGHT forces MANUAL; apply the requested mode afterward.
+        # Set explicit CCT/target overrides after MODE loads its presets.
+        fields = ("power", "brightness", "mode", "cct", "target_lux")
+        send = device.enqueue_command if queued else device.send_command
+        for field in fields:
+            if field in updates:
+                send(commands[field](updates[field]))
 
     def save_snapshot() -> str:
         camera = services["camera"]
@@ -83,20 +80,35 @@ def create_app(enable_camera=None):
         hub.update_security(last_snapshot_url=url)
         return url
 
-    def trigger_alarm(reason: str) -> dict:
+    def trigger_alarm(reason: str, *, async_notify: bool = False) -> dict | None:
         simulator.set_alarm(True)
-        device.send_command(builder.build_alarm(True))
+        frame = builder.build_alarm(True)
+        if async_notify:
+            device.enqueue_command(frame)
+        else:
+            device.send_command(frame)
         if device.snapshot()["demo_mode"]:
             hub.apply_telemetry(simulator.telemetry())
-        result = security.trigger_alert(reason, snapshot_url=save_snapshot())
-        hub.update_security(
-            intrusion_state=security.intrusion_state,
-            last_snapshot_url=security.last_snapshot_url,
-            last_notification=security.last_notification,
-        )
-        return result
+        hub.update_security(intrusion_state="alarm")
+        snapshot_url = save_snapshot()
 
-    def dispatch_gesture(gesture: str) -> str:
+        def notify():
+            result = security.trigger_alert(reason, snapshot_url=snapshot_url)
+            hub.update_security(last_notification=security.last_notification)
+            return result
+
+        if async_notify:
+            future = notify_worker.submit(notify)
+
+            def report_failure(completed):
+                if completed.exception() is not None:
+                    hub.add_log("Background alarm notification failed.", "ERROR")
+
+            future.add_done_callback(report_failure)
+            return None
+        return notify()
+
+    def dispatch_gesture(gesture: str, *, queued=False) -> str:
         state = hub.get_snapshot()
         if state["vision"]["interaction_mode"] != "gesture":
             hub.add_log(f"Ignored {gesture}; gesture interaction is not active.", "WARN")
@@ -113,14 +125,14 @@ def create_app(enable_camera=None):
             cct = {3000: 4500, 4500: 6000, 6000: 3000}.get(state["lamp"]["cct"], 3000)
             updates, label = {"cct": cct}, "切换色温"
         elif action == "trigger_alarm":
-            trigger_alarm("长持握拳 SOS")
+            trigger_alarm("长持握拳 SOS", async_notify=queued)
             hub.update_vision(last_action="触发紧急报警")
             hub.add_log(f"Gesture {gesture} -> 触发紧急报警")
             return "触发紧急报警"
         else:
             hub.add_log(f"Unsupported gesture mapping: {action}", "WARN")
             return "未配置手势动作"
-        send_lamp_updates(updates)
+        send_lamp_updates(updates, queued=queued)
         hub.update_lamp(updates)
         hub.update_vision(last_action=label)
         hub.add_log(f"Gesture {gesture} -> {label}")
@@ -132,13 +144,13 @@ def create_app(enable_camera=None):
         if pinch_brightness is not None:
             if hub.get_snapshot()["vision"]["interaction_mode"] != "gesture":
                 return
-            device.send_command(builder.build_brightness(pinch_brightness))
+            device.enqueue_command(builder.build_brightness(pinch_brightness), coalesce_key="BRIGHT")
             hub.update_lamp({"brightness": pinch_brightness, "mode": "MANUAL"})
             hub.update_vision(last_action=f"捏合调光 {pinch_brightness}%")
 
     def camera_trigger(gesture: str) -> None:
         hub.update_vision(last_triggered_gesture=gesture, gesture_progress=1.0)
-        dispatch_gesture(gesture)
+        dispatch_gesture(gesture, queued=True)
 
     def camera_frame(image, visual_presence: bool) -> None:
         presence = visual_presence or hub.get_snapshot()["lamp"]["presence"]
@@ -146,7 +158,7 @@ def create_app(enable_camera=None):
         intrusion_state = security.detect_motion(image, presence)
         hub.update_security(intrusion_state=intrusion_state)
         if intrusion_state == "intrusion" and previous_state != "intrusion":
-            trigger_alarm("布防模式下检测到持续运动")
+            trigger_alarm("布防模式下检测到持续运动", async_notify=True)
 
     camera_enabled = os.getenv("SMARTLAMP_DISABLE_CAMERA") != "1" and (enable_camera is None or bool(enable_camera))
     if camera_enabled:
@@ -160,7 +172,7 @@ def create_app(enable_camera=None):
         services["camera"] = camera
         hub.attach_camera(camera)
 
-    demo_gestures = GestureStateMachine()
+    demo_gestures = GestureStateMachine(dropout_tolerance_seconds=0)
 
     def handle_simulated_gesture(payload: dict) -> dict:
         gesture = payload.get("gesture")
