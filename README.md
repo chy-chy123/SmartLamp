@@ -12,43 +12,45 @@
   - `I2C1`（`PB6`/`PB7`）驱动 BH1750 实时测照度并运行 5Hz 离散增量式 PID 恒照度闭环（±15 Lux 舒适死区），同步刷新 0.96 寸 SSD1306 OLED 状态屏。
   - `TIM3` 硬件正交解码 EC11 旋钮 + `PB0` 按键、`PB12` 读取 HLK-LD2410C 毫米波人体存在信号、`PC4`/`PC5` 非阻塞声光报警。
   - `USART1`（USB 调试/直连）与 `USART2`（ESP32 网关）采用循环 DMA + IDLE 接收，独立 ACK 队列与 1Hz `TEL:` 双向遥测。
-- **ESP32（MicroPython）—— 局域网 Wi-Fi 透传网关**
-  - 暴露 `/api/state`、`/api/lamp`、`/api/alarm`、`/api/security` HTTP/JSON 接口，与 STM32F407 双向透传 `CMD:<seq>:...` / `ACK:<seq>:...` / `TEL:...` 协议帧，内置断线自动重连。
+- **ESP32（MicroPython）—— 局域网 Wi-Fi 原样透传网关**
+  - 在 `TCP:9000` 上维护长连接，与 STM32F407（`USART2`）双向原样透传 `CMD:<seq>:...` / `ACK:<seq>:...` / `TEL:...` ASCII 行帧，内置 Wi-Fi 断线自动重连。
 - **PC 边缘视觉与 Web 控制台（Flask + MediaPipe + 原生 ES6）**
-  - 5 大防误触手势状态机：`open_palm`（0.45s）、`victory`（0.45s）、`pinch_dim`（0.30s 激活 + EMA 平滑 + 8Hz 限频连续调光）、`thumb_up`（0.50s 切色温）、`fist_sos`（1.80s 倒计时环紧急求救）。
-  - 链路自动优先级：**ESP32 Wi-Fi HTTP → USB 串口直连 → `demo_mode` 物理仿真闭环**。
-  - 纯本地化、零外网 CDN 依赖的新一代 Web 控制台，支持 SSE 实时流、双色温拟物光晕、PID 三曲线、硬件拓扑监控与 P1 可选安防抓拍/推送。
+  - 5 大防误触手势状态机：`open_palm`（0.45s）、`victory`（0.45s）、`pinch_dim`（0.30s 激活 + EMA 平滑 + 8Hz 异步合并调光）、`thumb_up`（0.50s 切色温）、`fist_sos`（紧握拳 + 中心 ROI + 1.80s 倒计时环紧急求救）。
+  - 链路自动优先级：**ESP32 Wi-Fi TCP 原样透传（带离线熔断） → USB 串口直连（带 `seq` ACK 校验） → `demo_mode` 物理仿真闭环**。
+  - 纯本地化、零外网 CDN 依赖的新一代 Web 控制台，支持 SSE 实时流、双色温拟物光晕、PID 三曲线、硬件拓扑监控与 P1 可选安防抓拍/异步推送。
 
 ---
 
 ## 二、快速启动（Windows）
 
-### 1. 安装依赖并运行自检
+### 1. 创建标准 `.venv` 并安装依赖
 
 ```powershell
-python -m pip install -r requirements.txt
-python scripts/check_project.py
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/check_project.py
 ```
 
 ### 2. 启动 v2.0 Web 控制台
 
 ```powershell
-python app.py
+.\.venv\Scripts\python.exe app.py
 ```
 
 打开浏览器访问 `http://127.0.0.1:5000`：
 - 若暂未连接摄像头，可设置环境变量 `$env:SMARTLAMP_DISABLE_CAMERA = "1"` 纯仿真启动，直接点击页面手势卡片与环境光扰动按钮体验 PID 闭环与 1.8s SOS 防误触倒计时环。
-- 无线网关地址、串口号、识别置信度阈值与 PushPlus / Server酱 密钥均可在页面「链路配置」Tab 中保存，持久化写入 `config/smartlamp_config.json`（对外自动脱敏）。
+- 无线网关地址（如 `192.168.1.88:9000`）、串口号、识别置信度阈值与 PushPlus / Server酱 密钥均可在页面「链路配置」Tab 中保存，持久化写入 `config/smartlamp_config.json`（对外自动脱敏）。
 
 ### 3. 运行全套单元测试
 
 ```powershell
 # PC 端 Python 单元测试
-python -m unittest discover -s tests -v
+$env:SMARTLAMP_DISABLE_CAMERA = "1"
+.\.venv\Scripts\python.exe -m pytest -v
 
-# STM32F407 协议与 PID 算法主机侧 C99 单元测试（支持 gcc 或已安装的 python -m ziglang cc）
-python -m ziglang cc -std=c99 -Wall -Wextra -Werror -I firmware/stm32f407_hal/Core/App tests/test_f407_core.c firmware/stm32f407_hal/Core/App/protocol.c firmware/stm32f407_hal/Core/App/pid_lux.c -lm -o tests/f407_core_test.exe
-.\tests\f407_core_test.exe
+# STM32F407 协议与 PID 算法主机侧 C99 单元测试（支持 gcc 或 .venv 内安装的 ziglang）
+.\.venv\Scripts\python.exe -m ziglang cc -std=c99 -Wall -Wextra -Werror -I firmware/stm32f407_hal/Core/App tests/test_f407_core.c firmware/stm32f407_hal/Core/App/protocol.c firmware/stm32f407_hal/Core/App/pid_lux.c -lm -o archive/temp/f407_core_test.exe
+.\archive\temp\f407_core_test.exe
 ```
 
 ---

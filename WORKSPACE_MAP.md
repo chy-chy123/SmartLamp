@@ -62,7 +62,8 @@ SmartLamp/
 | `docs/V2_硬件架构与完整BOM清单.md` | v2.0 零基础完整硬件架构、双色温+BH1750+雷达+编码器+OLED 采购 BOM、STM32F407 引脚冻结总表与电源红线 | **v2.0 唯一硬件基准** | 朱鸢兄 |
 | `docs/V2_终极采购清单与可行性验算.md` | 含 2020 铝型材灯架+30mm 铝灯槽 COB 无颗粒光源、全链路电学/电流/发热/防翻倒数学验算、精准开票下单关键词与零烧板 4 步上电 SOP | **v2.0 实操采购圣经** | 朱鸢兄 |
 | `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层集成转接底板 PCB 物理孔位冻结、分区布局、嘉立创封装库与 16 组完整电气网络表（供队友 A 画板打样） | **v2.0 进阶 PCB 规范** | 朱鸢兄 / 队友 A |
-| `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` 串口帧协议、防误触手势状态机、PID 恒照度算法与 Web REST/SSE 契约 | **v2.0 唯一协议基准** | 朱鸢兄 |
+| `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` TCP:9000 原样透传与串口统一帧协议、先 Gamma 后色温分配公式、`FOCUS`/`NIGHT`/雷达联动规则、防误触手势状态机与 Web REST/SSE 契约 | **v2.0 唯一协议基准（已同步 Opus 评审修订）** | 朱鸢兄 |
+| `docs/WORKORDER_OPUS_REVIEW_REWORK.md` | 派发给 Codex 的软件封板前最后一轮深度返工工单（Gamma、PID 分段渐变、模式/雷达联动、握拳防误报、摄像头解耦、TCP 透传与 `seq` 校验） | **执行中（已派发至 Orca Codex）** | 朱鸢兄 / Codex |
 | `docs/V2_项目总作战计划书与团队分工.md` | SmartLamp v2.0 落地总作战计划书：第一棒重构规格工单、可开票硬件/仪器采购清单、线下 4 人团队分工与核心学习路线 | **v2.0 现行作战总纲** | 朱鸢兄 |
 | `docs/superpowers/specs/2026-12-01-smartlamp-wave1-design.md` | SmartLamp v2.0 第一阶段模块化设计记录 | **已记录** | `assistant` |
 | `docs/superpowers/plans/2026-12-01-smartlamp-wave1.md` | 第一阶段任务顺序与验收计划 | **已记录** | `assistant` |
@@ -132,9 +133,10 @@ SmartLamp/
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backups/SmartLamp_before_wave4_merge_20261201.zip` | 2026-12-01 第四棒主线合流总验收前 `main` 核心代码与文档备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_before_post_wave4_rework_20261201.zip` | 2026-12-01 第四棒后深度复核 8 处返工精修与文档同步前备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_post_wave4_rework_20261201.zip` | 2026-12-01 第四棒后深度复核 8 处返工精修与文档同步前备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_opus_review_rework_20261201.zip` | 2026-12-01 Opus 深度评审收口返工与冻结协议修订前完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
+| `archive/backups/SmartLamp_before_wave4_merge_20261201.zip` | 2026-12-01 第四棒主线合流前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_docs_before_title_sync_20261124.zip` | 2026-11-24 同步定稿题目前历史文档备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_real_lamp_upgrade_20260609-195715.zip` | 2026-06-09 真实台灯升级前历史备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_full_backup_20260609-185024.zip` | 最早期完整项目备份（已按“仅留最近 2 次”规则从 `backups/` 轮转归档至此） | **已归档** | - |
