@@ -93,7 +93,8 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `config/smartlamp_config.example.json` | 本地配置示例（ESP32 URL、报警冷却、PushPlus/Server酱密钥字段） | 模板有效 | Codex / DSH |
 | `config/README.md` | 本地配置文件与环境变量优先级说明 | 有效 | - |
-| `hardware/openscad/smartlamp_enclosure.scad` | v1.0 参数化外壳源码（单文件合体导出，实测需按真实器件拆件重做） | 待后续按真实 BOM 改版 | 待定 |
+| `hardware/3d_viewer/index.html`、`style.css`、`app.js` | **v2.0 1:1 真实物理结构与接线 Three.js 3D 交互拆解页面**（含离线 `vendor/three.min.js`，支持爆炸拆解、透视、双主题、通电调光/PID 模拟与 6 步装机引导） | **v2.0 现行装机图谱** | 朱鸢兄 |
+| `hardware/openscad/smartlamp_enclosure.scad` | v1.0 参数化外壳源码（已审计存在穿模与未拆件缺陷，已淘汰仅供参考） | 历史淘汰草稿 | - |
 | `hardware/openscad/smartlamp_enclosure.stl` | 上述 `.scad` 导出的整件 STL 模型 | 历史模型 | - |
 | `hardware/openscad/README.md` | OpenSCAD 外壳打印说明 | 历史文档 | - |
 | `scripts/check_project.py` | 项目文件完整性、Python 语法与串口枚举自检脚本 | **待按工单 #1 更新** | DSH |
