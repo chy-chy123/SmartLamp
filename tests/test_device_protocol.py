@@ -13,7 +13,7 @@ class DeviceLinkTests(unittest.TestCase):
         response = Mock()
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
-        response.read.return_value = b'{"ok":true}'
+        response.read.return_value = b'{"ok":true,"ack":"ACK:1:OK","telemetry":null}'
         link = DeviceLink(esp32_url="http://lamp.local", logger=Mock())
         with patch("backend.device_link.urlrequest.urlopen", return_value=response) as open_url:
             sent = link.send_command(CommandBuilder().build_power(True))
@@ -52,11 +52,39 @@ class DeviceLinkTests(unittest.TestCase):
         self.assertEqual(snapshot["active_transport"], "demo")
         self.assertTrue(any(level == "WARN" for _, level in entries))
 
-    def test_http_ping_does_not_invent_an_esp32_endpoint(self):
+    def test_http_ping_and_telemetry(self):
+        tel = "TEL:power=1,bright=75,cct=4200,lux=498,target_lux=500,mode=AUTO,presence=1,alarm=0,armed=0"
+        callback = Mock()
+        link = DeviceLink(esp32_url="http://lamp.local", on_telemetry=callback)
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps({"ok": True, "ack": "ACK:1:PONG", "telemetry": tel}).encode()
+        with patch("backend.device_link.urlrequest.urlopen", return_value=response) as request:
+            self.assertTrue(link.send_command(CommandBuilder().build_ping()))
+        self.assertEqual(request.call_args.args[0].full_url, "http://lamp.local/api/state")
+        self.assertEqual(callback.call_args.args[0]["lux"], 498)
+
+    def test_serial_frame_callbacks_and_rejection(self):
+        telemetry, ack, logger = Mock(), Mock(), Mock()
+        link = DeviceLink(on_telemetry=telemetry, on_ack=ack, logger=logger)
+        link._receive_frame("TEL:power=1,bright=50,cct=4200,lux=401,target_lux=500,mode=AUTO,presence=0,alarm=0,armed=1", "serial")
+        self.assertEqual(telemetry.call_args.args[0]["brightness"], 50)
+        link._receive_frame("ERR:2:OUT_OF_RANGE", "serial")
+        ack.assert_called_with("ERR:2:OUT_OF_RANGE")
+        self.assertEqual(link.snapshot()["mcu_last_ack"], "ERR:2:OUT_OF_RANGE")
+        with self.assertRaises(ValueError):
+            link._receive_frame("ACK:3:INVALID", "serial")
+
+    def test_gateway_false_success_falls_back(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"ok":true}'
         link = DeviceLink(esp32_url="http://lamp.local", logger=Mock())
-        with patch("backend.device_link.select_serial_port", return_value=None) as scan:
-            self.assertFalse(link.send_command(CommandBuilder().build_ping()))
-        scan.assert_called_once()
+        with patch("backend.device_link.urlrequest.urlopen", return_value=response), patch("backend.device_link.select_serial_port", return_value=None):
+            self.assertFalse(link.send_command(CommandBuilder().build_power(True)))
+        self.assertTrue(link.snapshot()["demo_mode"])
 
 
 if __name__ == "__main__":

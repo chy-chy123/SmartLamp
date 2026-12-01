@@ -24,7 +24,7 @@ SmartLamp/
 ├── static/                          # 前端静态资源（css 保持原样、js 联动逻辑）与抓拍目录
 ├── config/                          # 本地配置模板与环境变量说明
 ├── docs/                            # v2.0 冻结基准文档、任务看板及 v1.0 历史资料
-├── firmware/                        # 下位机固件目录（未来 v2.0 主线为 stm32f407_hal/）
+├── firmware/                        # 下位机固件目录（v2.0 HAL 应用层与 ESP32 网关）
 ├── hardware/                        # 3D 打印外壳 OpenSCAD 源码与 STL 模型
 ├── scripts/                         # 工程自检与维护脚本
 ├── tests/                           # v2.0 协议、PID、手势、API/配置及串口单元测试
@@ -47,7 +47,7 @@ SmartLamp/
 | `AGENTS.md` | 多 Agent 协同军规、分支分工（`main` / `assistant` / `backend` / `frontend`）、八荣八耻与验收制度 | **v2.0 现行规范** | 朱鸢兄维护 / 全员遵守 |
 | `WORKSPACE_MAP.md` | 工作区层级树与每个文件的功能说明书 | **v2.0 现行规范** | 朱鸢兄主导 / 全员同步 |
 | `app.py` | Flask `create_app(enable_camera=None)` 工厂与服务组装，控制入口不超过 250 行 | **v2.0 初版已模块化** | `backend`（Codex） |
-| `backend/` | 配置原子存储、严格 v2 协议、PID 仿真、ESP32/串口链路、手势/摄像头、安防、状态中枢及 REST/SSE API | **v2.0 初版已实现，待后端复核** | `backend`（Codex） |
+| `backend/` | 配置原子存储、严格 v2 协议、PID 仿真、ESP32/串口链路、手势/摄像头、安防、状态中枢及 REST/SSE API | **v2.0 第三棒复核整改** | `backend`（Codex） |
 | `requirements.txt` | PC 端依赖：`flask`、`opencv-python`、`mediapipe`、`numpy`、`pyserial`、`pytest` | **已更新** | `assistant` / `backend` |
 | `pytest.ini`、`tests/_smartlamp_test_path.py` | pytest 测试发现与本地隔离 Python 的项目路径引导 | **已配置** | `assistant` |
 | `HANDOFF_WAVE1.md` | 第一阶段改动清单、真实验证命令/输出及前后端复核待办 | **已交接** | `assistant` |
@@ -105,11 +105,11 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `firmware/f407_micropython/main.py` | v1.0 STM32F407 MicroPython 固件（存在 `NullPwm` 吞错、阻塞报警等缺陷） | **历史原型（将被 HAL 库替代）** | Codex |
 | `firmware/f407_micropython/README.md` | v1.0 F407 MicroPython 上传和 `L/B/A` 协议说明 | 历史原型文档 | - |
-| `firmware/esp32_micropython/main.py` | v1.0 ESP32 MicroPython Wi-Fi 透传固件（单线程阻塞 `sock.accept` 且存在串口超时错包风险） | **待按 v2.0 协议重构** | Codex |
+| `firmware/esp32_micropython/main.py` | v2.0 ESP32 HTTP/JSON 与 UART ACK/TEL 透传网关 | **应用层已重构，待实体联调** | Codex |
 | `firmware/esp32_micropython/config.example.py` | ESP32 Wi-Fi 账号密码及 UART/GPS 引脚模板 | 模板文件 | Codex |
-| `firmware/esp32_micropython/README.md` | ESP32 MicroPython 上传与引脚说明 | 待随固件同步 | Codex |
+| `firmware/esp32_micropython/README.md` | ESP32 MicroPython v2.0 上传、引脚与网关接口说明 | 待实体联调 | Codex |
 | `firmware/openmv/main.py` / `README.md` | OpenMV 帧差入侵节点示例脚本与说明 | 预留扩展（暂不接入 P0） | 只读参考 |
-| `firmware/stm32f407_hal/` *(规划中)* | **v2.0 核心目标**：STM32CubeMX + HAL 库 C 语言台灯主控固件（工单 #3 交付） | 待工单 #3 创建 | Codex |
+| `firmware/stm32f407_hal/` | **v2.0 核心目标**：STM32CubeMX + HAL 库 C 语言台灯主控固件（工单 #3 交付） | 应用层骨架及 CubeMX 指南已创建，待编译烧录和实体联调 | Codex |
 
 ### 6. `hardware/`、`config/`、`scripts/`、`tests/` 工程支撑区
 

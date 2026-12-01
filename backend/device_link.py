@@ -11,7 +11,7 @@ from urllib import request as urlrequest
 import serial
 import serial.tools.list_ports
 
-from .protocol import parse_ack_line, parse_telemetry_line
+from .protocol import CommandBuilder, parse_ack_line, parse_telemetry_line
 
 
 _SERIAL_IDENTIFIERS = ("F055:9800", "0483:", "1A86:", "10C4:", "STM32", "CH340", "CP2102", "SILICON LABS")
@@ -85,6 +85,14 @@ class DeviceLink:
         self._serial_warning_reported = False
         self._stop = threading.Event()
         self._reader: threading.Thread | None = None
+        self._http_reader: threading.Thread | None = None
+        self._http_lock = threading.Lock()
+        self._serial_write_lock = threading.Lock()
+        self._heartbeat = CommandBuilder(initial_seq=1000000000)
+        self._serial_rx = bytearray()
+        self._link_started_at = time.monotonic()
+        self._last_serial_rx = None
+        self._last_ping_at = 0.0
 
     def start(self) -> None:
         if self._reader and self._reader.is_alive():
@@ -92,14 +100,17 @@ class DeviceLink:
         self._stop.clear()
         self._reader = threading.Thread(target=self._reader_loop, name="smartlamp-serial", daemon=True)
         self._reader.start()
+        self._http_reader = threading.Thread(target=self._http_loop, name="smartlamp-http", daemon=True)
+        self._http_reader.start()
 
     def close(self) -> None:
         self._stop.set()
-        reader = self._reader
-        if reader and reader.is_alive() and reader is not threading.current_thread():
-            reader.join(timeout=1.0)
+        for reader in (self._reader, self._http_reader):
+            if reader and reader.is_alive() and reader is not threading.current_thread():
+                reader.join(timeout=2.0)
         with self._lock:
             self._close_serial_locked()
+            self._esp32_connected = False
             self._active_transport = "demo"
             self._demo_mode = True
 
@@ -121,27 +132,41 @@ class DeviceLink:
 
         with self._lock:
             url = self.esp32_url
-        if url and route is not None:
+        if url:
             try:
-                path, payload = route
-                request = urlrequest.Request(
-                    f"{url}{path}",
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urlrequest.urlopen(request, timeout=1.5) as response:
-                    response.read()
-                with self._lock:
-                    self._esp32_connected = True
-                    self._active_transport = "esp32"
-                    self._demo_mode = False
+                path, payload = route or ("/api/state", None)
+                with self._http_lock:
+                    request = urlrequest.Request(
+                        f"{url}{path}",
+                        data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+                        headers={"Content-Type": "application/json"},
+                        method="POST" if payload is not None else "GET",
+                    )
+                    with urlrequest.urlopen(request, timeout=1.5) as response:
+                        body = json.loads(response.read().decode("utf-8"))
+                    if not isinstance(body, dict) or body.get("ok") is not True:
+                        raise ValueError("Gateway rejected request")
+                    ack = body.get("ack")
+                    parsed = parse_ack_line(ack) if isinstance(ack, str) else None
+                    expected = "PONG" if route is None else "OK"
+                    if not parsed or parsed["type"] != "ACK" or parsed["status"] != expected:
+                        raise ValueError("Gateway did not confirm MCU command")
+                    if self.esp32_url != url or self._stop.is_set():
+                        return False
+                    telemetry = body.get("telemetry")
+                    if telemetry is not None:
+                        self._receive_frame(telemetry, "esp32")
+                    self._receive_frame(ack, "esp32")
+                    with self._lock:
+                        if self.esp32_url == url:
+                            self._esp32_connected = True
+                            self._refresh_transport_locked()
                 return True
-            except (urlerror.URLError, TimeoutError, OSError) as exc:
+            except (urlerror.URLError, TimeoutError, OSError, ValueError, UnicodeError) as exc:
                 with self._lock:
                     self._esp32_connected = False
-                    self._log(f"ESP32 command failed; trying USB serial: {exc}", "WARN")
                     self._refresh_transport_locked()
+                self._log(f"ESP32 command failed; trying USB serial: {type(exc).__name__}", "WARN")
 
         if self._ensure_serial():
             try:
@@ -149,14 +174,15 @@ class DeviceLink:
                     device = self._serial
                 if device is None:
                     return False
-                device.write(frame.encode("ascii"))
+                with self._serial_write_lock:
+                    device.write(frame.encode("ascii"))
                 with self._lock:
                     self._active_transport = "serial"
                     self._demo_mode = False
                 return True
             except (serial.SerialException, OSError, UnicodeEncodeError) as exc:
                 with self._lock:
-                    self._log(f"USB serial send failed; switching to demo_mode: {exc}", "ERROR")
+                    self._log(f"USB serial send failed: {type(exc).__name__}", "ERROR")
                     self._close_serial_locked()
                     self._refresh_transport_locked()
 
@@ -183,72 +209,104 @@ class DeviceLink:
         with self._lock:
             if self._serial is not None and bool(getattr(self._serial, "is_open", True)):
                 return True
-            requested = self.requested_serial_port
-        try:
-            port_name = select_serial_port(requested=requested)
-        except (serial.SerialException, OSError) as exc:
-            self._warn_serial_once(f"Serial port enumeration failed: {exc}")
-            port_name = None
-        if port_name is None:
-            self._warn_serial_once("No STM32/CH340/CP2102 serial port detected; demo_mode remains active.")
-            return False
-        try:
-            device = serial.Serial(port_name, 115200, timeout=0.2, write_timeout=1.0)
-        except (serial.SerialException, OSError) as exc:
-            self._warn_serial_once(f"Unable to open serial port {port_name}; demo_mode remains active: {exc}")
-            return False
-        with self._lock:
-            self._serial = device
+            try:
+                port_name = select_serial_port(requested=self.requested_serial_port)
+                if port_name is None:
+                    self._warn_serial_once("No supported serial port detected.")
+                    return False
+                self._serial = serial.Serial(port_name, 115200, timeout=0.2, write_timeout=1.0)
+            except (serial.SerialException, OSError) as exc:
+                self._warn_serial_once(f"Serial connection failed: {type(exc).__name__}")
+                return False
             self._serial_port = port_name
             self._serial_warning_reported = False
+            self._serial_rx.clear()
+            self._link_started_at = time.monotonic()
+            self._last_serial_rx = None
             self._refresh_transport_locked()
-        self._log(f"Serial port {port_name} connected.", "INFO")
+        self._log("USB serial port opened; awaiting MCU heartbeat.", "INFO")
         return True
+
+    def _receive_frame(self, line, transport):
+        if not isinstance(line, str):
+            raise ValueError("Frame must be ASCII text")
+        if line.startswith("TEL:"):
+            telemetry = parse_telemetry_line(line)
+            with self._lock:
+                self._mcu_last_telemetry_at = self.clock()
+                if transport == "serial":
+                    self._last_serial_rx = time.monotonic()
+                preferred = transport == "esp32" or not self._esp32_connected
+            if preferred and self.on_telemetry:
+                self.on_telemetry(telemetry)
+        else:
+            ack = parse_ack_line(line)
+            if ack["type"] == "ACK" and ack["status"] not in {"OK", "PONG"}:
+                raise ValueError("Unknown ACK status")
+            if ack["type"] == "ERR" and ack["code"] not in {"BAD_FORMAT", "OUT_OF_RANGE"}:
+                raise ValueError("Unknown ERR code")
+            with self._lock:
+                if transport == "serial":
+                    self._last_serial_rx = time.monotonic()
+                self._mcu_last_ack = line.strip()
+            if self.on_ack:
+                self.on_ack(line.strip())
+            if ack["type"] == "ERR":
+                self._log("MCU rejected command: " + ack["code"], "WARN")
+
+    def _http_loop(self) -> None:
+        while not self._stop.is_set():
+            if self.esp32_url:
+                self.send_command(self._heartbeat.build_ping())
+            self._stop.wait(1.0)
 
     def _reader_loop(self) -> None:
         while not self._stop.is_set():
+            now = time.monotonic()
             if not self._ensure_serial():
-                self._stop.wait(1.0)
+                self._stop.wait(0.5)
                 continue
             with self._lock:
                 device = self._serial
             if device is None:
                 continue
             try:
+                if now - self._last_ping_at >= 1:
+                    self._last_ping_at = now
+                    with self._serial_write_lock:
+                        device.write(self._heartbeat.build_ping().encode("ascii"))
                 raw = device.readline()
+                if raw:
+                    self._serial_rx.extend(raw)
+                    while b"\n" in self._serial_rx:
+                        line, _, remainder = self._serial_rx.partition(b"\n")
+                        self._serial_rx = bytearray(remainder)
+                        try:
+                            self._receive_frame(line.decode("ascii").rstrip("\r"), "serial")
+                        except (UnicodeDecodeError, ValueError):
+                            self._log("Discarding invalid serial frame", "WARN")
+                    if len(self._serial_rx) > 512:
+                        self._serial_rx.clear()
+                        self._log("Serial frame exceeded maximum length", "WARN")
+                if time.monotonic() - (self._last_serial_rx or self._link_started_at) > 4:
+                    raise serial.SerialException("MCU heartbeat timed out")
             except (serial.SerialException, OSError) as exc:
                 with self._lock:
-                    self._log(f"Serial receive failed; demo_mode active: {exc}", "ERROR")
-                    self._close_serial_locked()
-                    self._refresh_transport_locked()
-                continue
-            if not raw:
-                continue
-            try:
-                line = raw.decode("ascii").rstrip("\r\n")
-                if line.startswith("TEL:"):
-                    telemetry = parse_telemetry_line(line)
-                    with self._lock:
-                        self._mcu_last_telemetry_at = self.clock()
-                    if self.on_telemetry:
-                        self.on_telemetry(telemetry)
-                else:
-                    acknowledgement = parse_ack_line(line)
-                    with self._lock:
-                        self._mcu_last_ack = line
-                    if self.on_ack:
-                        self.on_ack(line)
-                    if acknowledgement["type"] == "ERR":
-                        self._log(f"MCU rejected command: {line}", "WARN")
-            except (UnicodeDecodeError, ValueError) as exc:
-                self._log(f"Discarding invalid serial frame: {exc}", "WARN")
+                    if device is self._serial:
+                        self._close_serial_locked()
+                        self._refresh_transport_locked()
+                self._log(f"USB serial disconnected: {type(exc).__name__}", "WARN")
+                self._stop.wait(0.5)
 
     def _close_serial_locked(self) -> None:
         device = self._serial
         self._serial = None
         self._serial_port = None
         if device is not None and bool(getattr(device, "is_open", True)):
-            device.close()
+            try:
+                device.close()
+            except (serial.SerialException, OSError) as exc:
+                self._log(f"Serial close failed: {type(exc).__name__}", "WARN")
 
     def _refresh_transport_locked(self) -> None:
         serial_connected = self._serial is not None and bool(getattr(self._serial, "is_open", True))

@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 import time
+from threading import Lock
 from typing import Callable
 from urllib import error as urlerror
 from urllib import request as urlrequest
@@ -38,6 +39,7 @@ class SecurityManager:
             "message": "未发送",
         }
         self._last_alert_at: float | None = None
+        self._alert_lock = Lock()
         self._motion_started_at: float | None = None
         self._background = cv2.createBackgroundSubtractorMOG2(
             history=240,
@@ -89,7 +91,7 @@ class SecurityManager:
         cct_text = f"{overlay.get('cct', '--')} K"
         cv2.putText(image, timestamp, (16, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (245, 245, 245), 1)
         cv2.putText(image, f"{lux_text} | {cct_text}", (16, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (245, 245, 245), 1)
-        filename = f"snap_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
+        filename = f"snap_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
         path = self.snapshot_dir / filename
         if not cv2.imwrite(str(path), image):
             raise OSError(f"OpenCV failed to save snapshot: {path}")
@@ -120,7 +122,7 @@ class SecurityManager:
                 "message": "未配置通知密钥，已模拟记录",
             }
             self.last_notification = result
-            self._log(f"Notification simulated: {title}", "WARN")
+            self._log("Notification simulated", "WARN")
             return result
 
         if provider == "serverchan":
@@ -140,7 +142,7 @@ class SecurityManager:
                 body = response.read()
             provider_response = json.loads(body.decode("utf-8"))
             expected_code = 0 if provider == "serverchan" else 200
-            if not isinstance(provider_response, dict) or provider_response.get("code") != expected_code:
+            if not isinstance(provider_response, dict) or type(provider_response.get("code")) is not int or provider_response.get("code") != expected_code:
                 result = {
                     "sent": False,
                     "mode": "failed",
@@ -150,7 +152,7 @@ class SecurityManager:
                 self._log(f"Notification provider rejected request: {provider}", "ERROR")
             else:
                 result = {"sent": True, "mode": "live", "provider": provider, "message": "通知已发送"}
-                self._log(f"Notification sent: {title}", "INFO")
+                self._log("Notification sent", "INFO")
         except (urlerror.URLError, TimeoutError, OSError) as exc:
             result = {"sent": False, "mode": "failed", "provider": provider, "message": type(exc).__name__}
             self._log(f"Notification failed: {type(exc).__name__}", "ERROR")
@@ -164,12 +166,13 @@ class SecurityManager:
         config = self.config_store.load()
         now = self.clock()
         cooldown = config["alert_cooldown_seconds"]
-        if not force and self._last_alert_at is not None and now - self._last_alert_at < cooldown:
-            self._log("Alert suppressed by cooldown.", "WARN")
-            return {"ok": False, "cooldown": True, "notification": self.last_notification}
-        self._last_alert_at = now
-        self.intrusion_state = "alarm"
-        self.last_snapshot_url = snapshot_url or self.last_snapshot_url
+        with self._alert_lock:
+            self.intrusion_state = "alarm"
+            self.last_snapshot_url = snapshot_url or self.last_snapshot_url
+            if not force and self._last_alert_at is not None and now - self._last_alert_at < cooldown:
+                self._log("Alert suppressed by cooldown.", "WARN")
+                return {"ok": False, "cooldown": True, "notification": self.last_notification}
+            self._last_alert_at = now
         result = self.dispatch_notification(
             "SmartLamp 安防报警",
             f"{reason}\n时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n截图：{self.last_snapshot_url or '无'}",
@@ -180,4 +183,4 @@ class SecurityManager:
         if self.logger:
             self.logger(message, level)
         else:
-            getattr(logging.getLogger("smartlamp.security"), level.lower())(message)
+            logging.getLogger("smartlamp.security").log(getattr(logging, level, logging.INFO), message)

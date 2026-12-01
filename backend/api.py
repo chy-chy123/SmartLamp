@@ -99,8 +99,10 @@ def register_routes(flask_app, services: dict) -> None:
             result = services["trigger_alarm"](str(payload.get("reason", "手动测试报警")))
         else:
             simulator.set_alarm(False)
+            security.intrusion_state = "armed" if security.armed else "idle"
             device.send_command(builder.build_alarm(False))
-            hub.apply_telemetry({**simulator.telemetry(), "alarm": False, "armed": simulator.armed})
+            if device.snapshot()["demo_mode"]:
+                hub.apply_telemetry(simulator.telemetry())
             result = {"ok": True, "cooldown": False, "notification": security.last_notification}
         hub.update_security(intrusion_state=security.intrusion_state)
         return jsonify({
@@ -120,7 +122,8 @@ def register_routes(flask_app, services: dict) -> None:
         simulator.set_armed(armed)
         device.send_command(builder.build_arm(armed))
         hub.update_security(armed=armed, intrusion_state=security.intrusion_state)
-        hub.apply_telemetry({**simulator.telemetry(), "alarm": simulator.alarm, "armed": armed})
+        if device.snapshot()["demo_mode"]:
+            hub.apply_telemetry(simulator.telemetry())
         return jsonify({"ok": True, "state": hub.get_snapshot()})
 
     @flask_app.post("/api/vision/config")
@@ -135,7 +138,8 @@ def register_routes(flask_app, services: dict) -> None:
         if payload.get("interaction_mode") == "auto":
             services["send_lamp_updates"]({"mode": "AUTO"})
             hub.update_lamp({"mode": "AUTO"})
-        elif payload.get("interaction_mode") in {"manual", "gesture"}:
+        elif (payload.get("interaction_mode") in {"manual", "gesture"}
+              and hub.get_snapshot()["lamp"]["mode"] == "AUTO"):
             services["send_lamp_updates"]({"mode": "MANUAL"})
             hub.update_lamp({"mode": "MANUAL"})
         hub.update_config_view(config)

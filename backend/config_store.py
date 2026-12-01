@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from threading import RLock
 from typing import Any
+from urllib.parse import urlsplit
 
 
 DEFAULT_MAPPING = {
@@ -125,8 +126,15 @@ class ConfigStore:
             raise ValueError("notification_provider must be pushplus or serverchan")
         if config["interaction_mode"] not in {"gesture", "manual", "auto"}:
             raise ValueError("interaction_mode must be gesture, manual, or auto")
-        if not isinstance(config["esp32_url"], str):
+        url = config["esp32_url"]
+        if not isinstance(url, str):
             raise ValueError("esp32_url must be a string")
+        if url:
+            parsed = urlsplit(url)
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.query or parsed.fragment
+                    or parsed.path not in {"", "/"}):
+                raise ValueError("esp32_url must be an HTTP origin without credentials")
         if not isinstance(config["serial_port"], str) or not config["serial_port"]:
             raise ValueError("serial_port must be a non-empty string")
         if any(not isinstance(config[field], str) for field in SECRET_FIELDS):

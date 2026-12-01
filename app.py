@@ -57,7 +57,10 @@ def create_app(enable_camera=None):
             "mode": builder.build_mode,
             "target_lux": builder.build_target_lux,
         }
-        for field, value in updates.items():
+        for field in ("power", "brightness", "cct", "target_lux", "mode"):
+            if field not in updates:
+                continue
+            value = updates[field]
             try:
                 make_frame = command_builders[field]
             except KeyError as exc:
@@ -83,7 +86,8 @@ def create_app(enable_camera=None):
     def trigger_alarm(reason: str) -> dict:
         simulator.set_alarm(True)
         device.send_command(builder.build_alarm(True))
-        hub.apply_telemetry({**simulator.telemetry(), "alarm": True, "armed": simulator.armed})
+        if device.snapshot()["demo_mode"]:
+            hub.apply_telemetry(simulator.telemetry())
         result = security.trigger_alert(reason, snapshot_url=save_snapshot())
         hub.update_security(
             intrusion_state=security.intrusion_state,

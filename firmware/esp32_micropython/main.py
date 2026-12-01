@@ -1,205 +1,197 @@
-# SmartLamp ESP32 MicroPython Wi-Fi gateway.
-# Copy config.example.py to config.py, fill Wi-Fi credentials, then upload both.
-
+"""SmartLamp v2 gateway: local LAN HTTP/JSON, UART ASCII lines."""
 import json
 import socket
 import time
 
 import network
 from machine import UART
+import config
 
-try:
-    import config
-except ImportError:
-    class config:
-        WIFI_SSID = ""
-        WIFI_PASSWORD = ""
-        F407_UART_ID = 1
-        F407_UART_TX = 17
-        F407_UART_RX = 16
-        F407_BAUDRATE = 115200
-        GPS_UART_ID = 2
-        GPS_UART_TX = 25
-        GPS_UART_RX = 26
-        GPS_BAUDRATE = 9600
-        DEVICE_NAME = "SmartLamp-ESP32"
-
-
-state = {
-    "device": config.DEVICE_NAME,
-    "lamp": False,
-    "brightness": 80,
-    "security_armed": False,
-    "last_f407_ack": "none",
-    "last_location": None,
-    "wifi_ip": "0.0.0.0",
-}
-
-
-f407 = UART(
-    config.F407_UART_ID,
-    baudrate=config.F407_BAUDRATE,
-    tx=config.F407_UART_TX,
-    rx=config.F407_UART_RX,
-    timeout=100,
+MODES = ("MANUAL", "AUTO", "FOCUS", "NIGHT")
+FIELDS = (
+    ("power", "POWER", 0, 1), ("brightness", "BRIGHT", 0, 100),
+    ("cct", "CCT", 2700, 6500), ("target_lux", "TARGET_LUX", 100, 800),
+    ("mode", "MODE", None, None),
 )
-
-gps = UART(
-    config.GPS_UART_ID,
-    baudrate=config.GPS_BAUDRATE,
-    tx=config.GPS_UART_TX,
-    rx=config.GPS_UART_RX,
-    timeout=0,
-)
-
-
-def connect_wifi():
-    """Connect ESP32 to Wi-Fi and return its LAN IP address."""
-    wlan = network.WLAN(network.STA_IF)
-    wlan.active(True)
-    if not wlan.isconnected():
-        wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
-        start = time.time()
-        while not wlan.isconnected() and time.time() - start < 15:
-            time.sleep(0.3)
-    if wlan.isconnected():
-        state["wifi_ip"] = wlan.ifconfig()[0]
-    return state["wifi_ip"]
+uart = UART(config.F407_UART_ID, baudrate=115200, tx=config.F407_UART_TX,
+            rx=config.F407_UART_RX, timeout=0)
+seq = 0
+rx = b""
+telemetry = None
+telemetry_at = None
+ack = None
 
 
-def send_f407(line):
-    """Send one newline protocol command to STM32F407 and read an ACK."""
-    f407.write((line.strip() + "\n").encode())
-    time.sleep(0.08)
-    ack = f407.readline()
-    if ack:
-        state["last_f407_ack"] = ack.decode().strip()
-    else:
-        state["last_f407_ack"] = "no_ack"
-    return state["last_f407_ack"]
-
-
-def nmea_to_decimal(raw_value, hemisphere):
-    """Convert NMEA coordinates to decimal degrees."""
-    number = float(raw_value)
-    degrees = int(number // 100)
-    minutes = number - degrees * 100
-    value = degrees + minutes / 60
-    return -value if hemisphere in ("S", "W") else value
-
-
-def parse_gprmc(sentence):
-    """Parse a GPS $GPRMC sentence from NEO-6M/ATGM336H modules."""
-    parts = sentence.strip().split(",")
-    if len(parts) < 7 or not parts[0].endswith("RMC") or parts[2] != "A":
-        return None
-    return {
-        "lat": round(nmea_to_decimal(parts[3], parts[4]), 6),
-        "lon": round(nmea_to_decimal(parts[5], parts[6]), 6),
-        "source": "gps",
-        "raw": sentence.strip(),
-        "updated_at": time.time(),
-    }
-
-
-def poll_gps():
-    """Read available GPS lines and keep the newest valid location."""
-    while gps.any():
-        line = gps.readline()
-        if not line:
-            return
+def pump_uart():
+    global rx, telemetry, telemetry_at, ack
+    if uart.any():
+        rx += uart.read(min(uart.any(), 512)) or b""
+    while b"\n" in rx:
+        raw, rx = rx.split(b"\n", 1)
         try:
-            text = line.decode().strip()
+            line = raw.decode("ascii").rstrip("\r")
+            if line.startswith("TEL:") and len(line) <= 180:
+                telemetry = line
+                telemetry_at = time.ticks_ms()
+            elif line.startswith(("ACK:", "ERR:")):
+                ack = line
+            else:
+                print("Discarded unknown UART frame")
         except UnicodeError:
+            print("Discarded non-ASCII UART frame")
+    if len(rx) > 512:
+        rx = b""
+        print("UART line overflow")
+
+
+def command(name, value=None):
+    global seq, ack
+    pump_uart()
+    seq = (seq + 1) % 1000000000
+    ack = None
+    frame = "CMD:{}:{}".format(seq, name)
+    if value is not None:
+        frame += ":{}".format(value)
+    uart.write((frame + "\n").encode())
+    deadline = time.ticks_add(time.ticks_ms(), 250)
+    expected = "PONG" if name == "PING" else "OK"
+    while time.ticks_diff(deadline, time.ticks_ms()) > 0:
+        pump_uart()
+        if ack == "ACK:{}:{}".format(seq, expected):
+            return ack
+        if ack in ("ERR:{}:BAD_FORMAT".format(seq), "ERR:{}:OUT_OF_RANGE".format(seq)):
+            raise ValueError("MCU rejected command")
+        time.sleep_ms(2)
+    raise OSError("MCU ACK timeout")
+
+
+def controls(path, payload):
+    if not isinstance(payload, dict) or not payload:
+        raise ValueError("Expected nonempty JSON object")
+    if path == "/api/lamp":
+        fields = FIELDS
+    elif path == "/api/alarm":
+        fields = (("active", "ALARM", 0, 1),)
+        payload = {k: v for k, v in payload.items() if k != "reason"}
+    elif path == "/api/security":
+        fields = (("armed", "ARM", 0, 1),)
+    else:
+        raise ValueError("Unknown control route")
+    if not payload or any(k not in [f[0] for f in fields] for k in payload):
+        raise ValueError("Unknown control field")
+    commands = []
+    for key, name, low, high in fields:
+        if key not in payload:
             continue
-        if text.startswith("$GPRMC") or text.startswith("$GNRMC"):
-            parsed = parse_gprmc(text)
-            if parsed:
-                state["last_location"] = parsed
+        value = payload[key]
+        if name in ("POWER", "ALARM", "ARM"):
+            if type(value) is not bool:
+                raise ValueError("Expected boolean")
+            value = int(value)
+        elif name == "MODE":
+            if value not in MODES:
+                raise ValueError("Invalid mode")
+        elif type(value) is not int or not low <= value <= high:
+            raise ValueError("Out of range")
+        commands.append((name, value))
+    return commands
 
 
-def parse_http_request(client):
-    """Read a minimal HTTP request and JSON body from a socket."""
-    raw = client.recv(2048)
-    if not raw:
-        return "GET", "/", {}
-    head, _, body = raw.partition(b"\r\n\r\n")
-    lines = head.decode().split("\r\n")
+def read_request(client):
+    data = b""
+    deadline = time.ticks_add(time.ticks_ms(), 900)
+    while b"\r\n\r\n" not in data:
+        if len(data) >= 4096 or time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+            raise ValueError("Header too large or timed out")
+        chunk = client.recv(512)
+        if not chunk:
+            raise ValueError("Incomplete request")
+        data += chunk
+        pump_uart()
+    header, body = data.split(b"\r\n\r\n", 1)
+    lines = header.decode().split("\r\n")
     method, path, _ = lines[0].split(" ", 2)
     length = 0
     for line in lines[1:]:
         if line.lower().startswith("content-length:"):
-            length = int(line.split(":", 1)[1].strip())
+            length = int(line.split(":", 1)[1])
+    if not 0 <= length <= 2048:
+        raise ValueError("Invalid body length")
     while len(body) < length:
-        body += client.recv(1024)
-    payload = json.loads(body.decode() or "{}") if body else {}
-    return method, path, payload
+        if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+            raise ValueError("Request timed out")
+        chunk = client.recv(min(512, length - len(body)))
+        if not chunk:
+            raise ValueError("Incomplete body")
+        body += chunk
+        pump_uart()
+    return method, path, json.loads(body[:length].decode()) if length else {}
 
 
-def response(client, status, payload):
-    """Write a JSON HTTP response."""
+def respond(client, status, payload):
     body = json.dumps(payload).encode()
-    client.send(b"HTTP/1.1 " + status + b"\r\n")
-    client.send(b"Content-Type: application/json\r\n")
-    client.send(b"Connection: close\r\n")
-    client.send(b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n")
-    client.send(body)
+    header = ("HTTP/1.1 {}\r\nContent-Type: application/json\r\n"
+              "Connection: close\r\nContent-Length: {}\r\n\r\n").format(status, len(body))
+    client.write(header.encode() + body)
 
 
-def handle_lamp(payload):
-    """Map PC HTTP lamp commands to F407 UART protocol."""
-    command = payload.get("command")
-    if command == "on":
-        state["lamp"] = True
-        ack = send_f407("L:1")
-    elif command == "off":
-        state["lamp"] = False
-        ack = send_f407("L:0")
-    elif command == "brightness":
-        value = max(0, min(100, int(payload.get("brightness", 80))))
-        state["brightness"] = value
-        state["lamp"] = value > 0
-        ack = send_f407("B:" + str(value))
-    elif command == "alarm":
-        ack = send_f407("A:1")
-    else:
-        return False, {"ok": False, "error": "invalid command"}
-    return True, {"ok": True, "ack": ack, "status": state}
-
-
-def handle_client(client):
-    """Route the tiny HTTP API."""
-    method, path, payload = parse_http_request(client)
-    poll_gps()
-    if method == "POST" and path == "/api/lamp":
-        ok, data = handle_lamp(payload)
-        response(client, b"200 OK" if ok else b"400 Bad Request", data)
-    elif method == "POST" and path == "/api/security":
-        state["security_armed"] = bool(payload.get("armed"))
-        response(client, b"200 OK", {"ok": True, "status": state})
-    elif method == "GET" and path == "/api/status":
-        response(client, b"200 OK", {"ok": True, "status": state})
-    elif method == "GET" and path == "/api/location":
-        response(client, b"200 OK", {"ok": True, "location": state["last_location"]})
-    else:
-        response(client, b"404 Not Found", {"ok": False, "error": "not found"})
+def handle(client):
+    try:
+        method, path, payload = read_request(client)
+        if method == "GET" and path == "/api/state":
+            result = command("PING")
+        elif method == "POST" and path in ("/api/lamp", "/api/alarm", "/api/security"):
+            result = None
+            for name, value in controls(path, payload):
+                result = command(name, value)
+        else:
+            respond(client, "404 Not Found", {"ok": False, "error": "Unknown route"})
+            return
+        pump_uart()
+        fresh = telemetry_at is not None and time.ticks_diff(time.ticks_ms(), telemetry_at) < 3000
+        respond(client, "200 OK", {"ok": True, "ack": result, "telemetry": telemetry if fresh else None})
+    except (ValueError, UnicodeError):
+        respond(client, "400 Bad Request", {"ok": False, "error": "Invalid request or MCU rejection"})
+    except OSError:
+        print("Gateway request or MCU timeout")
+        try:
+            respond(client, "503 Service Unavailable", {"ok": False, "error": "MCU unavailable"})
+        except OSError:
+            print("HTTP client disconnected")
 
 
 def serve():
-    """Start the ESP32 HTTP server on port 80."""
-    ip = connect_wifi()
-    print("SmartLamp ESP32 ready at http://" + ip)
-    sock = socket.socket()
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("0.0.0.0", 80))
-    sock.listen(2)
+    wlan = network.WLAN(network.STA_IF)
+    wlan.active(True)
+    wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
+    deadline = time.ticks_add(time.ticks_ms(), 15000)
+    while not wlan.isconnected():
+        if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+            raise OSError("Wi-Fi connection timeout")
+        pump_uart()
+        time.sleep_ms(50)
+    print("SmartLamp gateway ready at", wlan.ifconfig()[0])
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("0.0.0.0", 80))
+    server.listen(2)
+    server.settimeout(0.05)
     while True:
-        poll_gps()
-        client, _addr = sock.accept()
+        pump_uart()
         try:
-            handle_client(client)
+            client, _ = server.accept()
+        except OSError as exc:
+            if exc.args[0] not in (11, 110, 116):
+                print("Accept error:", exc.args[0])
+            continue
+        try:
+            client.settimeout(0.2)
+            handle(client)
+        except OSError:
+            print("HTTP client error")
         finally:
             client.close()
 
 
-serve()
+if __name__ == "__main__":
+    serve()

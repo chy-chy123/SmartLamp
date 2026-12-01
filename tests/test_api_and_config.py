@@ -76,6 +76,39 @@ class ApiAndConfigTests(unittest.TestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertFalse(invalid.json["ok"])
 
+    def test_interaction_mode_preserves_focus_and_night(self):
+        for mode in ("FOCUS", "NIGHT", "AUTO"):
+            self.client.post("/api/lamp", json={"mode": mode})
+            response = self.client.post("/api/vision/config", json={"interaction_mode": "manual"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.client.get("/api/state").json["lamp"]["mode"], "MANUAL" if mode == "AUTO" else mode)
+
+    def test_security_cooldown_boundary_and_snapshot_state(self):
+        now = [100.0]
+        manager = SecurityManager(self.store, self.snapshot_dir, clock=lambda: now[0])
+        with patch.object(manager, "dispatch_notification", return_value={"sent": True}) as send:
+            self.assertFalse(manager.trigger_alert("test", "/first")["cooldown"])
+            now[0] = 159.99
+            self.assertTrue(manager.trigger_alert("repeat", "/second")["cooldown"])
+            self.assertEqual(manager.last_snapshot_url, "/second")
+            self.assertEqual(manager.intrusion_state, "alarm")
+            now[0] = 160
+            self.assertFalse(manager.trigger_alert("boundary")["cooldown"])
+            self.assertEqual(send.call_count, 2)
+
+    def test_notification_rejects_provider_error_and_redacts(self):
+        self.store.save({"pushplus_token": "secret-123"})
+        manager = SecurityManager(self.store, self.snapshot_dir)
+        from unittest.mock import Mock
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"code":500,"msg":"secret-123"}'
+        with patch("backend.security.urlrequest.urlopen", return_value=response):
+            result = manager.dispatch_notification("test", "test")
+        self.assertFalse(result["sent"])
+        self.assertNotIn("secret-123", json.dumps(result))
+
     def test_config_persists_partial_merge_and_redacts_secrets(self):
         self.store.save({"pushplus_token": "push-secret", "serverchan_key": "server-secret"})
         response = self.client.post("/api/config", json={"esp32_url": "http://192.168.1.88"})
