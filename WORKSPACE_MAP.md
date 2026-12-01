@@ -63,7 +63,7 @@ SmartLamp/
 | `docs/V2_终极采购清单与可行性验算.md` | 含 2020 铝型材灯架+30mm 铝灯槽 COB 无颗粒光源、全链路电学/电流/发热/防翻倒数学验算、精准开票下单关键词与零烧板 4 步上电 SOP | **v2.0 实操采购圣经** | 朱鸢兄 |
 | `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层集成转接底板 PCB 物理孔位冻结、分区布局、嘉立创封装库与 16 组完整电气网络表（供队友 A 画板打样） | **v2.0 进阶 PCB 规范** | 朱鸢兄 / 队友 A |
 | `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` TCP:9000 原样透传与串口统一帧协议、先 Gamma 后色温分配公式、`FOCUS`/`NIGHT`/雷达联动规则、防误触手势状态机与 Web REST/SSE 契约 | **v2.0 唯一协议基准（已同步 Opus 评审修订）** | 朱鸢兄 |
-| `docs/WORKORDER_OPUS_REVIEW_REWORK.md` | 派发给 Codex 的软件封板前最后一轮深度返工工单（Gamma、PID 分段渐变、模式/雷达联动、握拳防误报、摄像头解耦、TCP 透传与 `seq` 校验） | **执行中（已派发至 Orca Codex）** | 朱鸢兄 / Codex |
+| `docs/WORKORDER_OPUS_REVIEW_REWORK.md` | 派发给 Codex 的软件封板前最后一轮深度返工工单（Gamma、PID 分段渐变、模式/雷达联动、握拳防误报、摄像头解耦、TCP 透传与 `seq` 校验） | **已验收合流（软件封板）** | 朱鸢兄 / Codex |
 | `docs/V2_项目总作战计划书与团队分工.md` | SmartLamp v2.0 落地总作战计划书：第一棒重构规格工单、可开票硬件/仪器采购清单、线下 4 人团队分工与核心学习路线 | **v2.0 现行作战总纲** | 朱鸢兄 |
 | `docs/superpowers/specs/2026-12-01-smartlamp-wave1-design.md` | SmartLamp v2.0 第一阶段模块化设计记录 | **已记录** | `assistant` |
 | `docs/superpowers/plans/2026-12-01-smartlamp-wave1.md` | 第一阶段任务顺序与验收计划 | **已记录** | `assistant` |
@@ -126,7 +126,7 @@ SmartLamp/
 | `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_api_and_config.py` | 状态契约、局部更新、密钥脱敏、报警、抓拍、仿真及 SSE 测试 | **全套测试之一** | `backend`（Codex） |
-| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 链路优先级/降级、心跳告警去重与串口枚举识别测试 | **44 项 Python 单测全绿** | `backend`（Codex） / 朱鸢兄 |
+| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 TCP:9000 长连接/熔断、串口 `seq` 应答校验、异步队列合并与串口枚举识别测试 | **50 项 Python 单测全绿** | `backend`（Codex） / 朱鸢兄 |
 | `tests/test_f407_core.c` | STM32F407 协议、在席状态、PID 与 PWM 主机侧 C99 单元测试 | **已通过 `ziglang cc -std=c99 -Wall -Wextra -Werror` 实编全绿** | `backend`（Codex） / 朱鸢兄 |
 
 ### 7. `backups/`、`archive/` 与辅助资产区

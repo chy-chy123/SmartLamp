@@ -50,6 +50,15 @@ def create_app(enable_camera=None):
     hub.attach_device_link(device)
     hub.attach_security(security)
     notify_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="smartlamp-notify")
+    hub_close = hub.close
+
+    def close_all() -> None:
+        try:
+            hub_close()
+        finally:
+            notify_worker.shutdown(wait=False)
+
+    hub.close = close_all
 
     def send_lamp_updates(updates: dict, *, queued=False) -> None:
         commands = {

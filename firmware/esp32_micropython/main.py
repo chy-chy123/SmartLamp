@@ -27,6 +27,8 @@ class Lines:
                         yield line + b"\n"
                 self.data = bytearray()
                 self.discard = False
+            elif byte == 13:
+                continue
             elif not self.discard:
                 if len(self.data) >= MAX_LINE or byte < 32 or byte > 126:
                     self.discard = True
@@ -65,6 +67,7 @@ def serve():
                 if server is None:
                     candidate = socket.socket()
                     try:
+                        candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                         candidate.bind(("0.0.0.0", TCP_PORT))
                         candidate.listen(1)
                         candidate.setblocking(False)
