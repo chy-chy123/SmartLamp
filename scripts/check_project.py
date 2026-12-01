@@ -2,13 +2,11 @@ from pathlib import Path
 import py_compile
 import sys
 
-import serial.tools.list_ports
-
-
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import app
+for import_path in (ROOT / ".deps", ROOT):
+    if import_path.is_dir() and str(import_path) not in sys.path:
+        sys.path.insert(0, str(import_path))
+import serial.tools.list_ports
 
 
 def check_python_syntax(path):
@@ -18,29 +16,23 @@ def check_python_syntax(path):
 
 
 def check_required_files():
-    """Verify the handoff files expected by the SmartLamp MVP are present."""
+    """Verify the frozen v2.0 contracts and runnable PC application files."""
     required = [
-        "README.md",
         "requirements.txt",
-        "config/smartlamp_config.example.json",
-        "config/README.md",
+        "docs/V2_系统架构与协议冻结.md",
+        "docs/V2_硬件架构与完整BOM清单.md",
         "app.py",
+        "backend/__init__.py",
+        "backend/api.py",
+        "backend/config_store.py",
+        "backend/protocol.py",
+        "backend/pid_sim.py",
+        "backend/device_link.py",
+        "backend/gesture_engine.py",
+        "backend/security.py",
+        "backend/state.py",
         "templates/index.html",
-        "firmware/f407_micropython/main.py",
-        "firmware/f407_micropython/README.md",
-        "firmware/esp32_micropython/main.py",
-        "firmware/esp32_micropython/config.example.py",
-        "firmware/esp32_micropython/README.md",
-        "firmware/openmv/main.py",
-        "firmware/openmv/README.md",
-        "hardware/openscad/smartlamp_enclosure.scad",
-        "docs/项目申报书优化稿.md",
-        "docs/交付清单_文件设备连接.md",
-        "docs/代码学习注释.md",
-        "docs/BOM_采购清单.md",
-        "docs/接线图_接口冻结.md",
-        "docs/GPS防丢定位方案.md",
-        "docs/演示脚本.md",
+        "static/js/smartlamp.js",
     ]
     for item in required:
         path = ROOT / item
@@ -50,9 +42,11 @@ def check_required_files():
 
 
 def show_serial_status():
-    """Print detected serial ports and the port selected by app.py."""
+    """Report detected serial ports without requiring connected hardware."""
     ports = list(serial.tools.list_ports.comports())
-    print(f"Selected serial port: {app.DEFAULT_SERIAL_PORT}")
+    if not ports:
+        print("WARN no serial ports detected; demo_mode is available")
+        return
     for port in ports:
         print(f"Detected port: {port.device} | {port.description} | {port.hwid}")
 
@@ -61,9 +55,8 @@ def main():
     """Run lightweight project checks from one command."""
     check_required_files()
     check_python_syntax(ROOT / "app.py")
-    check_python_syntax(ROOT / "firmware/f407_micropython/main.py")
-    check_python_syntax(ROOT / "firmware/esp32_micropython/main.py")
-    check_python_syntax(ROOT / "firmware/openmv/main.py")
+    for path in sorted((ROOT / "backend").glob("*.py")):
+        check_python_syntax(path)
     show_serial_status()
 
 

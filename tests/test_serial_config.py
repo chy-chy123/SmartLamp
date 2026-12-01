@@ -1,30 +1,25 @@
-import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
-import app
+import _smartlamp_test_path
+from backend.device_link import select_serial_port
 
 
-class SerialPortSelectionTest(unittest.TestCase):
-    def test_environment_port_has_priority(self):
-        ports = [SimpleNamespace(device="COM9", description="USB serial", hwid="USB VID:PID=F055:9800")]
-
-        with patch.dict(os.environ, {"SMARTLAMP_SERIAL_PORT": "COM77"}):
-            selected = app.select_serial_port(ports=ports)
-
-        self.assertEqual(selected, "COM77")
-
-    def test_available_usb_port_is_selected_without_environment_override(self):
+class SerialPortSelectionTests(unittest.TestCase):
+    def test_selects_supported_mcu_or_usb_serial_adapter(self):
         ports = [
             SimpleNamespace(device="COM3", description="Bluetooth link", hwid="BTHENUM"),
-            SimpleNamespace(device="COM9", description="USB 串行设备", hwid="USB VID:PID=F055:9800"),
+            SimpleNamespace(device="COM9", description="USB Serial", hwid="USB VID:PID=1A86:7523"),
         ]
+        self.assertEqual(select_serial_port(ports=ports), "COM9")
 
-        with patch.dict(os.environ, {}, clear=True):
-            selected = app.select_serial_port(ports=ports)
+    def test_returns_none_when_no_supported_port_is_present(self):
+        ports = [SimpleNamespace(device="COM3", description="Bluetooth link", hwid="BTHENUM")]
+        self.assertIsNone(select_serial_port(ports=ports))
+        self.assertIsNone(select_serial_port(ports=[]))
 
-        self.assertEqual(selected, "COM9")
+    def test_explicit_serial_selection_takes_precedence(self):
+        self.assertEqual(select_serial_port(ports=[], requested="COM77"), "COM77")
 
 
 if __name__ == "__main__":

@@ -1,119 +1,90 @@
+import json
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from urllib.error import URLError
 from unittest.mock import Mock, patch
 
-import app
+import _smartlamp_test_path
+from backend.device_link import DeviceLink
+from backend.protocol import CommandBuilder
 
 
-class DeviceProtocolTest(unittest.TestCase):
-    def test_f407_packets_use_real_lamp_protocol(self):
-        self.assertEqual(app.build_f407_packet("开启灯光"), "L:1\n")
-        self.assertEqual(app.build_f407_packet("关闭灯光"), "L:0\n")
-        self.assertEqual(app.build_f407_packet("触发报警"), "A:1\n")
-        self.assertEqual(app.build_f407_packet("调节亮度", brightness=128), "B:100\n")
-        self.assertEqual(app.build_f407_packet("调节亮度", brightness=-8), "B:0\n")
+class DeviceLinkTests(unittest.TestCase):
+    def test_esp32_http_is_preferred_and_uses_frozen_lamp_fields(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"ok":true,"ack":"ACK:1:OK","telemetry":null}'
+        link = DeviceLink(esp32_url="http://lamp.local", logger=Mock())
+        with patch("backend.device_link.urlrequest.urlopen", return_value=response) as open_url:
+            sent = link.send_command(CommandBuilder().build_power(True))
 
-    def test_esp32_transport_is_preferred_when_url_is_configured(self):
-        serial_mock = Mock()
+        request = open_url.call_args.args[0]
+        self.assertTrue(sent)
+        self.assertEqual(request.full_url, "http://lamp.local/api/lamp")
+        self.assertEqual(json.loads(request.data), {"power": True})
+        self.assertEqual(link.snapshot()["active_transport"], "esp32")
+        self.assertFalse(link.snapshot()["demo_mode"])
 
-        with patch.object(app, "serial_device", serial_mock), patch.object(app, "send_esp32_json", return_value={"ok": True, "status": {"lamp": True}}) as esp32:
-            app.set_runtime(esp32_url="http://lamp.local")
+    def test_http_failure_falls_back_to_serial_frame(self):
+        serial_device = Mock()
+        serial_device.is_open = True
+        link = DeviceLink(esp32_url="http://lamp.local", logger=Mock())
+        with (
+            patch("backend.device_link.urlrequest.urlopen", side_effect=URLError("offline")),
+            patch("backend.device_link.select_serial_port", return_value="COM9"),
+            patch("backend.device_link.serial.Serial", return_value=serial_device),
+        ):
+            sent = link.send_command(CommandBuilder().build_brightness(45))
 
-            ok = app.send_device_command("开启灯光", "manual", brightness=72)
+        self.assertTrue(sent)
+        serial_device.write.assert_called_once_with(b"CMD:1:BRIGHT:45\n")
+        self.assertEqual(link.snapshot()["active_transport"], "serial")
 
-        self.assertTrue(ok)
-        esp32.assert_called_once_with("/api/lamp", {"command": "on", "brightness": 72})
-        serial_mock.write.assert_not_called()
+    def test_missing_hardware_stays_explicitly_in_demo_mode(self):
+        entries = []
+        link = DeviceLink(logger=lambda message, level: entries.append((message, level)))
+        with patch("backend.device_link.select_serial_port", return_value=None):
+            sent = link.send_command(CommandBuilder().build_ping())
+        snapshot = link.snapshot()
+        self.assertFalse(sent)
+        self.assertTrue(snapshot["demo_mode"])
+        self.assertFalse(snapshot["serial_connected"])
+        self.assertEqual(snapshot["active_transport"], "demo")
+        self.assertTrue(any(level == "WARN" for _, level in entries))
 
-    def test_serial_fallback_sends_newline_protocol_packet(self):
-        serial_mock = Mock()
+    def test_http_ping_and_telemetry(self):
+        tel = "TEL:power=1,bright=75,cct=4200,lux=498,target_lux=500,mode=AUTO,presence=1,alarm=0,armed=0"
+        callback = Mock()
+        link = DeviceLink(esp32_url="http://lamp.local", on_telemetry=callback)
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps({"ok": True, "ack": "ACK:1:PONG", "telemetry": tel}).encode()
+        with patch("backend.device_link.urlrequest.urlopen", return_value=response) as request:
+            self.assertTrue(link.send_command(CommandBuilder().build_ping()))
+        self.assertEqual(request.call_args.args[0].full_url, "http://lamp.local/api/state")
+        self.assertEqual(callback.call_args.args[0]["lux"], 498)
 
-        with patch.object(app, "serial_device", serial_mock):
-            app.set_runtime(esp32_url="")
+    def test_serial_frame_callbacks_and_rejection(self):
+        telemetry, ack, logger = Mock(), Mock(), Mock()
+        link = DeviceLink(on_telemetry=telemetry, on_ack=ack, logger=logger)
+        link._receive_frame("TEL:power=1,bright=50,cct=4200,lux=401,target_lux=500,mode=AUTO,presence=0,alarm=0,armed=1", "serial")
+        self.assertEqual(telemetry.call_args.args[0]["brightness"], 50)
+        link._receive_frame("ERR:2:OUT_OF_RANGE", "serial")
+        ack.assert_called_with("ERR:2:OUT_OF_RANGE")
+        self.assertEqual(link.snapshot()["mcu_last_ack"], "ERR:2:OUT_OF_RANGE")
+        with self.assertRaises(ValueError):
+            link._receive_frame("ACK:3:INVALID", "serial")
 
-            ok = app.send_device_command("调节亮度", "manual", brightness=45)
-
-        self.assertTrue(ok)
-        serial_mock.write.assert_called_once_with(b"B:45\n")
-
-
-class AlertNotificationTest(unittest.TestCase):
-    def test_alert_cooldown_blocks_repeated_messages(self):
-        last_sent = {}
-
-        first = app.should_send_alert("emergency", now=100.0, last_sent=last_sent, cooldown_seconds=60)
-        second = app.should_send_alert("emergency", now=130.0, last_sent=last_sent, cooldown_seconds=60)
-        third = app.should_send_alert("emergency", now=161.0, last_sent=last_sent, cooldown_seconds=60)
-
-        self.assertTrue(first)
-        self.assertFalse(second)
-        self.assertTrue(third)
-
-    def test_notification_without_token_is_simulated(self):
-        result = app.dispatch_notification(
-            title="SmartLamp 测试",
-            content="未配置 token 时只记录日志",
-            token="",
-            provider="pushplus",
-        )
-
-        self.assertEqual(result["mode"], "simulated")
-        self.assertFalse(result["sent"])
-
-
-class ControlApiTest(unittest.TestCase):
-    def setUp(self):
-        app.set_runtime(esp32_url="", security_armed=False, alert_cooldown_seconds=60)
-
-    def test_security_api_toggles_armed_state(self):
-        client = app.app.test_client()
-
-        response = client.post("/api/security", json={"armed": True})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.json["runtime"]["security_armed"])
-
-    def test_location_api_accepts_gps_payload(self):
-        client = app.app.test_client()
-
-        response = client.post("/api/location", json={"lat": 35.4901, "lon": 112.8513, "source": "gps"})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.json["ok"])
-        self.assertEqual(response.json["runtime"]["last_location"]["source"], "gps")
-
-    def test_config_api_updates_runtime_connection_settings(self):
-        client = app.app.test_client()
-
-        response = client.post("/api/config", json={"esp32_url": "http://192.168.4.20", "alert_cooldown_seconds": 90})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json["runtime"]["esp32_url"], "http://192.168.4.20")
-        self.assertEqual(response.json["runtime"]["alert_cooldown_seconds"], 90)
-
-
-class GpsParsingTest(unittest.TestCase):
-    def test_gprmc_sentence_converts_to_decimal_degrees(self):
-        sentence = "$GPRMC,092204.999,A,3956.1234,N,11623.4567,E,0.00,0.00,200520,,,A*68"
-
-        parsed = app.parse_gprmc_sentence(sentence)
-
-        self.assertAlmostEqual(parsed["lat"], 39.93539, places=5)
-        self.assertAlmostEqual(parsed["lon"], 116.390945, places=5)
-        self.assertTrue(parsed["valid"])
-
-
-class LocalConfigTest(unittest.TestCase):
-    def test_local_json_config_is_loaded(self):
-        with TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "smartlamp_config.json"
-            config_path.write_text('{"esp32_url": "http://192.168.1.88", "pushplus_token": "abc"}', encoding="utf-8")
-
-            config = app.load_local_config(config_path)
-
-        self.assertEqual(config["esp32_url"], "http://192.168.1.88")
-        self.assertEqual(config["pushplus_token"], "abc")
+    def test_gateway_false_success_falls_back(self):
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b'{"ok":true}'
+        link = DeviceLink(esp32_url="http://lamp.local", logger=Mock())
+        with patch("backend.device_link.urlrequest.urlopen", return_value=response), patch("backend.device_link.select_serial_port", return_value=None):
+            self.assertFalse(link.send_command(CommandBuilder().build_power(True)))
+        self.assertTrue(link.snapshot()["demo_mode"])
 
 
 if __name__ == "__main__":
