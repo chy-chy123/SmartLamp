@@ -24,11 +24,11 @@
                 │ ○(-61,+46)           后方 (+Y · 靠 2020 灯臂)  ○(+61,+46)│
                 │                                                        │
    左侧 (-X)    │  ┌──────────────────────────┐  ┌──────────┐ ┌────────┐ │  右侧 (+X)
-  [STM32 USB-C] │  │   STM32F407VET6 排母座    │  │ 暖MOS#1  │ │MP1584EN│ │  ← 12V DC口
-  对齐左侧壁窗   │  │   (2×20P 母座插槽)       │  │  D4184   │ │ 固定5V │ │    [J_DC12V]
+  [STM32 USB-C] │  │ 立创·天空星 F407 排母座   │  │ 暖MOS#1  │ │MP1584EN│ │  ← 12V DC口
+  对齐左侧壁窗   │  │ (嘉立创官方天空星封装!)   │  │  D4184   │ │ 固定5V │ │    [J_DC12V]
                 │  │                          │  ├──────────┤ ├────────┤ │    KF301-2P
-                │  │   PA0~PA7 / PB0 / PB6~7  │  │ 冷MOS#2  │ │ INA219 │ │
-                │  │   PB12 / PC4 / PC5       │  │  D4184   │ │ 功率计 │ │
+                │  │  PD12~13 / PC4~7 / PA2~3 │  │ 冷MOS#2  │ │ INA219 │ │
+                │  │  PB0 / PB6~7 / PB12      │  │  D4184   │ │ 功率计 │ │
                 │  └──────────────────────────┘  └──────────┘ └────────┘ │
                 │                                                        │
                 │  ┌───────────┐ ┌──────┐ ┌────────┐  ┌───────────────┐  │
@@ -54,7 +54,7 @@
 
 | 位号 | 功能说明 | 嘉立创 EDA 推荐标准封装 | 关键备注 |
 | :--- | :--- | :--- | :--- |
-| `U_STM32` | STM32F407VET6 核心板插槽 | 按你买到的实板量排针间距，放置两排 `Hdr-F 2x20 2.54mm`（立创梁山派/黑板各有精确间距，**必须用卡尺量实物后再定两排间距！**） | 留足下方高度与 USB-C 朝向左侧 `-X` |
+| `U_STM32` | **立创·天空星 STM32F407 核心板插槽**（青春版 VET6 / 高配版 VGT6 通吃） | **直接从嘉立创 EDA 元件库 / 立创开源广场（OSHWHub）调用「立创·天空星 STM32F407 核心板」官方排母封装**（免盲量，100% 对齐排针跨距与 Type-C 位置！） | 留足下方高度与 USB-C 朝向左侧 `-X`；避开了 `PA0` KEY 与高配版 `PA4~PA7` W25Q128 |
 | `U_ESP32` | ESP32-WROOM-32 DevKitC 插槽 | 两排 `1x15P 2.54mm 排母`（实测两排中心距常为 `25.4mm` 或 `22.86mm`，**买到实物拿卡尺实测！**） | 天线端朝右 `+X` |
 | `U_MOS1` / `U_MOS2` | 双路 D4184 模块直插位（或直接画 2 颗 `TO-252 AOD4184` + 100Ω 栅极电阻 + 10kΩ 下拉电阻！） | **方案 1（最简零出错）**：放 `2P 2.54mm 排母 + KF301-2P 端子` 插现成模块；<br>**方案 2（进阶最省空间）**：直接把 2 颗 `AOD4184(TO-252)` + 2 颗 `100Ω` + 2 颗 `10kΩ` 贴片焊在底板上！ | 建议优先方案 1 或直接上方案 2（仅 6 个零件，面积立省 70%！） |
 | `U_BUCK` | MP1584EN 固定 5V 降压模块插位 | 4 孔 2.54mm 排母位（按实物量孔距） | `IN+/IN-/OUT+/OUT-` |
@@ -86,15 +86,15 @@
 | 4 | `BUS_5V` | 30 mil | `D1.Cathode` → `C1(+)` → `C2.1` → `U_STM32.5V` → `U_ESP32.5V` → `J_RADAR.1(5V)` |
 | 5 | `BUS_3V3` | 20 mil | `U_STM32.3V3` → `U_INA.VCC` → `J_OLED.2(3V3)` → `J_BH1750.1(3V3)` → `J_EC11.4(3V3)` → `J_BUZZER.1(3V3)` |
 | 6 | `GND` | **整面铺铜** | `J_DC12V.2(-)`、`U_BUCK.IN-/OUT-`、`U_MOS1.DC-/GND`、`U_MOS2.DC-/GND`、`U_STM32.GND`、`U_ESP32.GND`、`U_INA.GND`、`C1(-)`、`C2.2`、`J_OLED.1`、`J_BH1750.2`、`J_EC11.5`、`J_RADAR.2`、`J_BUZZER.3`、`J_LED_ST.2` |
-| 7 | `PWM_WARM` | 12 mil | `U_STM32.PA0` → `U_MOS1.PWM` |
-| 8 | `PWM_COOL` | 12 mil | `U_STM32.PA1` → `U_MOS2.PWM` |
+| 7 | `PWM_WARM` | 12 mil | `U_STM32.PD12` → `U_MOS1.PWM` |
+| 8 | `PWM_COOL` | 12 mil | `U_STM32.PD13` → `U_MOS2.PWM` |
 | 9 | `LED_W_NEG` | 50 mil | `U_MOS1.OUT-` → `J_LED3P.2(W-)` |
 | 10 | `LED_C_NEG` | 50 mil | `U_MOS2.OUT-` → `J_LED3P.3(C-)` |
 | 11 | `I2C1_SCL` | 12 mil | `U_STM32.PB6` → `U_INA.SCL` → `J_OLED.3(SCL)` → `J_BH1750.3(SCL)` |
 | 12 | `I2C1_SDA` | 12 mil | `U_STM32.PB7` → `U_INA.SDA` → `J_OLED.4(SDA)` → `J_BH1750.4(SDA)` |
 | 13 | `UART2_TX_TO_ESP` | 12 mil | `U_STM32.PA2` → `U_ESP32.GPIO16(RX2)` |
 | 14 | `UART2_RX_FROM_ESP` | 12 mil | `U_STM32.PA3` → `U_ESP32.GPIO17(TX2)` |
-| 15 | `EC11_Signals` | 10 mil | `U_STM32.PA6`↔`J_EC11.1(CLK)`；`U_STM32.PA7`↔`J_EC11.2(DT)`；`U_STM32.PB0`↔`J_EC11.3(SW)` |
+| 15 | `EC11_Signals` | 10 mil | `U_STM32.PC6`↔`J_EC11.1(CLK)`；`U_STM32.PC7`↔`J_EC11.2(DT)`；`U_STM32.PB0`↔`J_EC11.3(SW)` |
 | 16 | `Sensor_Alarm_IO` | 10 mil | `U_STM32.PB12`↔`J_RADAR.3(OUT)`；`U_STM32.PC4`→`J_BUZZER.2(IO)`；`U_STM32.PC5`→`R_LED(220Ω)`→`J_LED_ST.1(+)`；*(可选预留 `PB10/PB11` → `J_RADAR.4/5`)* |
 
 ---

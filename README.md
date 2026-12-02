@@ -7,10 +7,10 @@
 
 ## 一、系统分层架构
 
-- **STM32F407（CubeMX + HAL 库 C 语言）—— 台灯主控核心**
-  - `TIM2` 双路 20kHz 无频闪 PWM（`PA0` 暖白 2700K / `PA1` 冷白 6500K）+ Gamma 2.2 校正 + 300ms 呼吸平滑过渡。
+- **STM32F407（立创·天空星 VET6/VGT6 + CubeMX + HAL 库 C 语言）—— 台灯主控核心**
+  - `TIM4` 双路 20kHz 无频闪 PWM（`PD12` 暖白 2700K / `PD13` 冷白 6500K，彻底避开天空星 `PA0` 板载按键）+ Gamma 2.2 校正 + 300ms 呼吸平滑过渡。
   - `I2C1`（`PB6`/`PB7`）驱动 BH1750 实时测照度并运行 5Hz 离散增量式 PID 恒照度闭环（±15 Lux 舒适死区），同步刷新 0.96 寸 SSD1306 OLED 状态屏。
-  - `TIM3` 硬件正交解码 EC11 旋钮 + `PB0` 按键、`PB12` 读取 HLK-LD2410C 毫米波人体存在信号、`PC4`/`PC5` 非阻塞声光报警。
+  - `TIM3`（`PC6`/`PC7`，避开高配版 `PA4~PA7` W25Q128 Flash）硬件正交解码 EC11 旋钮 + `PB0` 按键、`PB12` 读取 HLK-LD2410C 毫米波人体存在信号、`PC4`/`PC5` 非阻塞声光报警。
   - `USART1`（USB 调试/直连）与 `USART2`（ESP32 网关）采用循环 DMA + IDLE 接收，独立 ACK 队列与 1Hz `TEL:` 双向遥测。
 - **ESP32（MicroPython）—— 局域网 Wi-Fi 原样透传网关**
   - 在 `TCP:9000` 上维护长连接，与 STM32F407（`USART2`）双向原样透传 `CMD:<seq>:...` / `ACK:<seq>:...` / `TEL:...` ASCII 行帧，内置 Wi-Fi 断线自动重连。
@@ -64,7 +64,7 @@ $env:SMARTLAMP_DISABLE_CAMERA = "1"
 | 硬件与引脚冻结 | `docs/V2_硬件架构与完整BOM清单.md` | 12V 电源树、STM32F407 引脚总表与 BOM |
 | 采购与上电 SOP | `docs/V2_终极采购清单与可行性验算.md` | 2020 铝臂方案、电学/防翻倒验算与 4 步零烧板上电流程 |
 | 集成底板 PCB | `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层底板孔位、封装与 16 组电气网络表 |
-| STM32 固件指南 | `firmware/stm32f407_hal/CUBEMX_SETUP.md` | CubeMX 时钟树、TIM2/TIM3/USART1/2/I2C1 配置与 `Core/App/` 集成步骤 |
+| STM32 固件指南 | `firmware/stm32f407_hal/CUBEMX_SETUP.md` | 立创·天空星 8MHz 时钟树、TIM4/TIM3/USART1/2/I2C1 配置与 `Core/App/` 集成步骤 |
 | 3D 交互装机图谱 | `hardware/3d_viewer/index.html` | 离线 Three.js 1:1 物理拆解、51 根接线清单与通电模拟 |
 | 3D 打印外壳模型 | `hardware/openscad/README.md` | 参数化分件 OpenSCAD 源码与 3 件闭合 STL |
 | 交付与答辩指南 | `docs/交付清单_文件设备连接.md`、`docs/演示脚本.md` | 接线核对清单、实机联调顺序与答辩 Q&A |

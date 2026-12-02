@@ -1,7 +1,7 @@
 # SmartLamp v2.0 硬件架构与完整 BOM 采购清单（从零落地版）
 
 > 本文档为 SmartLamp v2.0（本科毕业设计 + 真实硬件落地版）的唯一硬件基准。
-> 原则：**只用 12V 安全低压供电，绝不碰 220V 市电；每一颗芯片各司其职；所有引脚与总线在 STM32F407 全系（VET6/ZGT6）通用无冲突。**
+> 原则：**只用 12V 安全低压供电，绝不碰 220V 市电；每一颗芯片各司其职；所有引脚与总线严格避开「立创·天空星 STM32F407」青春版（VET6）与高配版（VGT6）的全部板载外设占用，双版本 100% 拔插通吃无冲突。**
 
 ---
 
@@ -27,7 +27,7 @@
 
 | 序号 | 模块类别 | 推荐型号 / 淘宝搜索关键词 | 数量 | 预估单价 | 核心用途与选型避坑 |
 | :---: | :--- | :--- | :---: | :---: | :--- |
-| 1 | **主控开发板** | **STM32F407VET6 / 立创梁山派 F407**（若已有立创梁山派则无需重买） | 1 | ¥45~65 | 核心单片机。确认板载晶振频率（常见 8MHz 或 25MHz，建 CubeMX 工程时需核对）。 |
+| 1 | **主控开发板** | **立创·天空星 STM32F407**（青春版 VET6 / 高配版 VGT6 双版通吃，已有青春版可仅买高配版作备板） | 1 | ¥45~65 | 核心单片机（168MHz）。天空星常规板载 **8MHz HSE 晶振**（建 CubeMX 前肉眼核对晶振印字 `8.000`）；板载 Type-C 为 USB OTG，不含 CH340/DAPLink，需搭配下述调试器与 USB-TTL。 |
 | 2 | **烧录调试器** | **DAPLink 或 ST-Link V2（带 SWD 4pin 线）**（若板载 DAP-Link 可省） | 1 | ¥12 | CubeMX + Keil/STM32CubeIDE 下载与在线单步调试必备。 |
 | 3 | **双色温光源** | **12V 2835/5730 双色温（暖白+正白 3线共阳）LED 灯板/灯条，5W~10W，带铝基板** | 1 | ¥15 | **必须选 3 线（V+ / W- / C-）双色温**！别买单色，双路 PWM 调色温是毕设大加分项；带铝基板防过热。 |
 | 4 | **双路驱动模块** | **双路/两片 AOD4184 或 D4184 逻辑电平 N-MOSFET PWM 驱动模块**（支持 3.3V 触发、20kHz） | 2（或双路1块） | ¥8 | **绝对不能买普通光耦低速开关板（跑不到 20kHz）**，也别买继电器（继电器不能 PWM 调光）。必须选支持 3.3V 逻辑电平、PWM 高频调光的 MOS 板。 |
@@ -60,18 +60,18 @@
 
 ---
 
-## 三、STM32F407 引脚与外设冻结总表（CubeMX 唯一依据）
+## 三、STM32F407 引脚与外设冻结总表（立创·天空星青春版 / 高配版通吃 · CubeMX 唯一依据）
 
-> 所有引脚均在 **STM32F407VET6 (100pin)** 与 **STM32F407ZGT6 (144pin)** 上完整引出，无任何复用冲突。后续 Codex 编写 HAL 库代码和画 PCB 时，**严禁私自更改以下引脚定义**。
+> 所有引脚均在 **立创·天空星 STM32F407VET6（青春版）** 与 **STM32F407VGT6（高配版）** 上完整引出，并彻底避开了天空星板载外设占用（`PA0` KEY 按键、`PB2` 板载 LED、高配版 `PA4~PA7` W25Q128 SPI Flash、`PC8~PC12/PD2` TF 卡 SDIO、`PA11/PA12` USB、`PH0/PH1` 晶振、`PC14/PC15` LSE），双版本共用同一套底板 PCB 与固件零冲突。后续编写 HAL 库代码和画 PCB 时，**严禁私自更改以下引脚定义**。
 
 | 外设 / 总线 | STM32F407 引脚 | CubeMX 配置模式 | 连接对象 | 关键参数 / 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| **TIM2_CH1** | `PA0` | PWM Generation CH1 | 暖光 MOSFET `PWM/IN` | 20 kHz 无频闪 PWM（暖白 2700K） |
-| **TIM2_CH2** | `PA1` | PWM Generation CH2 | 冷光 MOSFET `PWM/IN` | 20 kHz 无频闪 PWM（冷白 6500K） |
+| **TIM4_CH1** | `PD12` | PWM Generation CH1 (AF2) | 暖光 MOSFET `PWM/IN` | 20 kHz 无频闪 PWM（暖白 2700K；彻底避开天空星 `PA0` 板载 KEY） |
+| **TIM4_CH2** | `PD13` | PWM Generation CH2 (AF2) | 冷光 MOSFET `PWM/IN` | 20 kHz 无频闪 PWM（冷白 6500K；与 `PD12` 同属 APB1 84MHz，ARR=4199） |
 | **USART1** | `PA9 (TX)` / `PA10 (RX)` | Asynchronous + DMA RX + IDLE | PC 端 USB-TTL（或直连备用） | 115200-8-N-1，主指令与调试口 |
 | **USART2** | `PA2 (TX)` / `PA3 (RX)` | Asynchronous + DMA RX + IDLE | ESP32 网关 UART (`GPIO16/17`) | 115200-8-N-1，Wi-Fi 远程通道 |
 | **I2C1** | `PB6 (SCL)` / `PB7 (SDA)` | I2C Fast Mode (400 kHz) | BH1750 (`0x23`) + OLED (`0x3C`) + 可选 INA219 (`0x40`) | 共享 I2C 总线，建议挂 4.7kΩ 上拉（模块一般自带） |
-| **TIM3 Encoder** | `PA6 (CH1)` / `PA7 (CH2)` | Combined Channels: Encoder Mode | EC11 编码器 A/B 相 | 硬件正交解码，丝滑无级旋钮调光 |
+| **TIM3 Encoder** | `PC6 (CH1)` / `PC7 (CH2)` | Combined Channels: Encoder Mode (AF2) | EC11 编码器 A/B 相 | 硬件正交解码，彻底避开高配版 `PA4~PA7` W25Q128 SPI Flash |
 | **GPIO EXTI** | `PB0` | GPIO_EXTI0 (Pull-Up, Falling) | EC11 编码器按压按键 `SW` | 短按开/关，长按切手动/自动恒照度 |
 | **GPIO Input** | `PB12` | GPIO_Input (Pull-Down) | LD2410C 雷达 `OUT` 引脚 | 高电平=有人存在，低电平=无人（同时预留 `USART3 PB10/PB11` 读精确距离） |
 | **GPIO Output** | `PC4` | GPIO_Output (Push-Pull, Low) | 有源蜂鸣器模块 `I/O` | **非阻塞 TIM 定时节拍驱动**，禁止 `HAL_Delay` |
@@ -85,8 +85,8 @@
 ```text
 [12V 2A 适配器]
    ├──(+)──> [双色温 12V LED 铝基板 V+]
-   │            ├── W- ──> [MOSFET #1 OUT-] (受 PA0 20kHz PWM 控制)
-   │            └── C- ──> [MOSFET #2 OUT-] (受 PA1 20kHz PWM 控制)
+   │            ├── W- ──> [MOSFET #1 OUT-] (受 PD12 20kHz PWM 控制)
+   │            └── C- ──> [MOSFET #2 OUT-] (受 PD13 20kHz PWM 控制)
    ├──(+)──> [固定 5V 降压模块 VIN+]
    │            └── 5V OUT ──> STM32F407 5V供电口 + ESP32 5V口 + LD2410C VCC
    │                           (OLED / BH1750 / EC11 / 蜂鸣器 由 F407 板载 3.3V 供电)

@@ -6,7 +6,7 @@
 #include "alarm_mgr.h"
 #include "oled_ui.h"
 #include <string.h>
-extern TIM_HandleTypeDef htim2,htim3;
+extern TIM_HandleTypeDef htim4,htim3;
 extern UART_HandleTypeDef huart1,huart2;
 extern I2C_HandleTypeDef hi2c1;
 
@@ -113,7 +113,7 @@ static void drain(Link *l) {
     }
 }
 HAL_StatusTypeDef app_main_init(void) {
-    if(lamp_pwm_init(&pwm,&htim2)!=HAL_OK)return HAL_ERROR;
+    if(lamp_pwm_init(&pwm,&htim4)!=HAL_OK)return HAL_ERROR;
     if(HAL_TIM_Encoder_Start(&htim3,TIM_CHANNEL_ALL)!=HAL_OK)return HAL_ERROR;
     encoder=(uint16_t)__HAL_TIM_GET_COUNTER(&htim3);
     links[0].uart=&huart1;links[1].uart=&huart2;

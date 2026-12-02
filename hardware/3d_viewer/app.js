@@ -477,14 +477,14 @@
     );
   })();
 
-  // === 5.4 STM32F407VET6 核心黑板（真实特征：纽扣电池座+SD卡槽+BOOT跳线+高清丝印针脚） ===
+  // === 5.4 立创·天空星 STM32F407 核心板（青春版 VET6 / 高配版 VGT6 通吃，零板载冲突引脚丝印） ===
   (function buildSTM32() {
     const g = new THREE.Group();
     g.position.set(-5.0, FLOOR_Y + 0.65, -0.2);
 
     // 高清真实丝印 PCB 贴图（直接标出核心使用引脚位！）
     const pcbTex = makeCanvasTexture(1024, 704, (ctx, w, h) => {
-      ctx.fillStyle = "#12161e"; // 经典 STM32F407VET6 黑板阻焊
+      ctx.fillStyle = "#12161e"; // 立创·天空星深色沉金板
       ctx.fillRect(0, 0, w, h);
       // 细铜走线纹理
       ctx.strokeStyle = "rgba(56, 189, 248, 0.12)";
@@ -501,13 +501,13 @@
       ctx.strokeRect(18, 18, w - 36, h - 36);
       ctx.fillStyle = "#f8fafc";
       ctx.font = "bold 24px Consolas";
-      ctx.fillText("STM32F407VET6 CORE", 290, 210);
+      ctx.fillText("LCSC SKYSTAR F407", 290, 210);
       ctx.fillStyle = "#facc15";
       ctx.font = "bold 20px Consolas";
       // 上排引脚丝印 (z = -2.55 对应贴图上方)
       const topLabels = [
-        ["5V", 215], ["GND", 268], ["3V3", 322], ["PA0", 415], ["PA1", 468],
-        ["PA2", 522], ["PA3", 576], ["PA6", 660], ["PA7", 714], ["PB0", 772],
+        ["5V", 215], ["GND", 268], ["3V3", 322], ["PD12", 408], ["PD13", 468],
+        ["PA2", 530], ["PA3", 584], ["PC6", 660], ["PC7", 714], ["PB0", 772],
       ];
       topLabels.forEach(([txt, px]) => {
         ctx.fillText(txt, px, 118);
@@ -638,17 +638,17 @@
     registerPart(
       {
         id: "stm32",
-        name: "STM32F407VET6 核心黑板",
-        shortLabel: "STM32F407 主控",
+        name: "立创·天空星 STM32F407 核心板",
+        shortLabel: "天空星 F407 主控",
         pinHint: "大脑 · 168MHz HAL",
         group: "core",
         groupName: "核心板卡",
-        model: "STM32F407VET6 核心黑板（含纽扣电池座/SD槽/SWD/双排针）",
+        model: "立创·天空星 STM32F407（青春版 VET6 / 高配版 VGT6 通吃，8MHz HSE）",
         dims: "90 × 62 × 14 mm（4×M3 尼龙隔离柱架空 6.5mm）",
-        pins: "上排:5V/GND/3V3/PA0/PA1/PA2/PA3/PA6/PA7/PB0 · 下排:PB6/PB7/PB12/PC4/PC5",
+        pins: "上排:5V/GND/3V3/PD12/PD13/PA2/PA3/PC6/PC7/PB0 · 下排:PB6/PB7/PB12/PC4/PC5",
         voltage: "5V 输入 → 板载 3.3V 稳压输出（最大供给小传感 ≤300mA）",
-        price: "¥45~65",
-        tip: "板面已印出真实需要插的 15 个核心引脚位！请放大拉近查看每一根杜邦线插在对应丝印针脚上的精确位置。",
+        price: "¥55~75",
+        tip: "所有冻结引脚已彻底避开天空星 PA0 按键、PB2 LED 及高配版 PA4~PA7 W25Q128 Flash！青春版与高配版可无感互换。",
       },
       g,
       [-4.2, 0.2, 0.5],
@@ -660,12 +660,12 @@
     regPin(g, "stm32.5V", -2.55, py, -2.55);
     regPin(g, "stm32.GND_T", -2.05, py, -2.55);
     regPin(g, "stm32.3V3_T", -1.55, py, -2.55);
-    regPin(g, "stm32.PA0", -0.65, py, -2.55);
-    regPin(g, "stm32.PA1", -0.15, py, -2.55);
+    regPin(g, "stm32.PD12", -0.65, py, -2.55);
+    regPin(g, "stm32.PD13", -0.15, py, -2.55);
     regPin(g, "stm32.PA2", 0.35, py, -2.55);
     regPin(g, "stm32.PA3", 0.85, py, -2.55);
-    regPin(g, "stm32.PA6", 1.65, py, -2.55);
-    regPin(g, "stm32.PA7", 2.15, py, -2.55);
+    regPin(g, "stm32.PC6", 1.65, py, -2.55);
+    regPin(g, "stm32.PC7", 2.15, py, -2.55);
     regPin(g, "stm32.PB0", 2.65, py, -2.55);
 
     regPin(g, "stm32.GND_B", -2.35, py, 2.55);
@@ -970,8 +970,8 @@
     regPin(g, `${id}.OUT_NEG`, 1.22, 0.86, 0.25);
   }
 
-  buildMosfet("mos_warm", "暖光 20kHz D4184 MOSFET #1", "暖光 MOS#1", "PA0 · 2700K", -4.6, -4.6, 0xffaa33);
-  buildMosfet("mos_cool", "冷光 20kHz D4184 MOSFET #2", "冷光 MOS#2", "PA1 · 6500K", -2.1, -2.0, 0x38bdf8);
+  buildMosfet("mos_warm", "暖光 20kHz D4184 MOSFET #1", "暖光 MOS#1", "PD12 · 2700K", -4.6, -4.6, 0xffaa33);
+  buildMosfet("mos_cool", "冷光 20kHz D4184 MOSFET #2", "冷光 MOS#2", "PD13 · 6500K", -2.1, -2.0, 0x38bdf8);
 
   // === 5.8 MP1584EN 固定 5V 降压模块（真实 22×17mm，丝印 IN+/IN-/OUT+/OUT-） ===
   (function buildBuck() {
@@ -1552,7 +1552,7 @@
         groupName: "面板传感",
         model: "EC11 带开关 5 针编码器模块（内置上拉电阻）+ 铝旋钮帽",
         dims: "26 × 19 mm + 旋钮 Ø15×H15mm（顶盖开 Ø7mm 孔）",
-        pins: "CLK→PA6 · DT→PA7 · SW→PB0 · +→3.3V分线排 · GND→分线排GND",
+        pins: "CLK→PC6 · DT→PC7 · SW→PB0 · +→3.3V分线排 · GND→分线排GND",
         voltage: "必须接 3.3V（切勿接 5V，防止给 STM32 上拉过高电压）",
         price: "¥6",
         tip: "拧动调节亮度、短按开关灯、长按切自动恒照度。5 根线全部已在接线表 #41~#45 逐根列出！",
@@ -1932,9 +1932,9 @@
     { id: "w28", cat: "pwr53", from: "bb.GND_LED", to: "led.GND", fromLabel: "分线排[GND]", toLabel: "状态LED[-]", fromPart: "mini_bb", toPart: "status_led", color: 0x475569, gauge: "杜邦 黑", note: "状态指示灯负极回地" },
 
     // === 组 4: 20kHz PWM 控制与穿灯臂 3 根灯线（7 根） ===
-    { id: "w29", cat: "pwm", from: "stm32.PA0", to: "mos_warm.PWM", fromLabel: "STM32[PA0 TIM2_CH1]", toLabel: "暖光MOS#1[PWM]", fromPart: "stm32", toPart: "mos_warm", color: 0xfacc15, gauge: "杜邦 黄", note: "暖白 2700K 通道 20kHz PWM 触发信号", flow: true },
+    { id: "w29", cat: "pwm", from: "stm32.PD12", to: "mos_warm.PWM", fromLabel: "STM32[PD12 TIM4_CH1]", toLabel: "暖光MOS#1[PWM]", fromPart: "stm32", toPart: "mos_warm", color: 0xfacc15, gauge: "杜邦 黄", note: "暖白 2700K 通道 20kHz PWM 触发信号（避开天空星 PA0 按键）", flow: true },
     { id: "w30", cat: "pwm", from: "stm32.GND_T", to: "mos_warm.GND", fromLabel: "STM32[GND]", toLabel: "暖光MOS#1[GND]", fromPart: "stm32", toPart: "mos_warm", color: 0x334155, gauge: "杜邦 黑", note: "暖光 MOS 逻辑参考地" },
-    { id: "w31", cat: "pwm", from: "stm32.PA1", to: "mos_cool.PWM", fromLabel: "STM32[PA1 TIM2_CH2]", toLabel: "冷光MOS#2[PWM]", fromPart: "stm32", toPart: "mos_cool", color: 0x7dd3fc, gauge: "杜邦 白蓝", note: "冷白 6500K 通道 20kHz PWM 触发信号", flow: true },
+    { id: "w31", cat: "pwm", from: "stm32.PD13", to: "mos_cool.PWM", fromLabel: "STM32[PD13 TIM4_CH2]", toLabel: "冷光MOS#2[PWM]", fromPart: "stm32", toPart: "mos_cool", color: 0x7dd3fc, gauge: "杜邦 白蓝", note: "冷白 6500K 通道 20kHz PWM 触发信号", flow: true },
     { id: "w32", cat: "pwm", from: "stm32.GND_T", to: "mos_cool.GND", fromLabel: "STM32[GND]", toLabel: "冷光MOS#2[GND]", fromPart: "stm32", toPart: "mos_cool", color: 0x334155, gauge: "杜邦 黑", note: "冷光 MOS 逻辑参考地" },
     {
       id: "w33", cat: "pwm", from: "wago12.P3", to: "led_head.V_POS",
@@ -1969,8 +1969,8 @@
     { id: "w44", cat: "ctrl", from: "stm32.PA2", to: "esp32.IO16", fromLabel: "STM32[PA2 TX2]", toLabel: "ESP32[IO16 RX2]", fromPart: "stm32", toPart: "esp32", color: 0x38bdf8, gauge: "杜邦 青", note: "UART2 发送→接收交叉线（115200bps 上报 TEL 遥测）", flow: true },
     { id: "w45", cat: "ctrl", from: "esp32.IO17", to: "stm32.PA3", fromLabel: "ESP32[IO17 TX2]", toLabel: "STM32[PA3 RX2]", fromPart: "esp32", toPart: "stm32", color: 0x06b6d4, gauge: "杜邦 深青", note: "UART2 发送→接收交叉线（下发 CMD 控制帧）", flow: true },
     { id: "w46", cat: "ctrl", from: "radar.OUT", to: "stm32.PB12", fromLabel: "LD2410C[OUT 3.3V]", toLabel: "STM32[PB12]", fromPart: "radar", toPart: "stm32", color: 0x22d3ee, gauge: "杜邦 浅青", note: "有人静坐输出高电平 3.3V，无人输出 0V" },
-    { id: "w47", cat: "ctrl", from: "ec11.CLK", to: "stm32.PA6", fromLabel: "EC11[CLK A相]", toLabel: "STM32[PA6 TIM3_CH1]", fromPart: "ec11", toPart: "stm32", color: 0x34d399, gauge: "杜邦 绿", note: "编码器正交解码 A 相" },
-    { id: "w48", cat: "ctrl", from: "ec11.DT", to: "stm32.PA7", fromLabel: "EC11[DT B相]", toLabel: "STM32[PA7 TIM3_CH2]", fromPart: "ec11", toPart: "stm32", color: 0x10b981, gauge: "杜邦 深绿", note: "编码器正交解码 B 相（判定正反转）" },
+    { id: "w47", cat: "ctrl", from: "ec11.CLK", to: "stm32.PC6", fromLabel: "EC11[CLK A相]", toLabel: "STM32[PC6 TIM3_CH1]", fromPart: "ec11", toPart: "stm32", color: 0x34d399, gauge: "杜邦 绿", note: "编码器正交解码 A 相（AF2，避开高配版 PA4~PA7 Flash）" },
+    { id: "w48", cat: "ctrl", from: "ec11.DT", to: "stm32.PC7", fromLabel: "EC11[DT B相]", toLabel: "STM32[PC7 TIM3_CH2]", fromPart: "ec11", toPart: "stm32", color: 0x10b981, gauge: "杜邦 深绿", note: "编码器正交解码 B 相（判定正反转）" },
     { id: "w49", cat: "ctrl", from: "ec11.SW", to: "stm32.PB0", fromLabel: "EC11[SW 按键]", toLabel: "STM32[PB0 EXTI0]", fromPart: "ec11", toPart: "stm32", color: 0x84cc16, gauge: "杜邦 黄绿", note: "旋钮按压开关（短按开关/长按切自动）" },
     { id: "w50", cat: "ctrl", from: "stm32.PC4", to: "buzzer.IO", fromLabel: "STM32[PC4]", toLabel: "蜂鸣器[I/O]", fromPart: "stm32", toPart: "buzzer", color: 0xf43f5e, gauge: "杜邦 玫红", note: "报警蜂鸣控制信号（非阻塞节拍）" },
     { id: "w51", cat: "ctrl", from: "stm32.PC5", to: "led.POS", fromLabel: "STM32[PC5]", toLabel: "状态LED[+]", fromPart: "stm32", toPart: "status_led", color: 0xfb7185, gauge: "杜邦 浅红", note: "布防/报警指示灯驱动信号" },

@@ -1,18 +1,22 @@
 # STM32F407 CubeMX + HAL integration
 
-The generated CubeMX project/HAL drivers are not checked in here. Select the
-actual F407VET6/ZGT6 board and verify its HSE crystal before configuring.
-Use the frozen BOM pin table; common ground, logic-level MOSFET inputs only.
+The generated CubeMX project/HAL drivers are not checked in here. Target board:
+**LCSC SkyStar (立创·天空星) STM32F407VET6 (Youth) / STM32F407VGT6 (Pro)**.
+The frozen pin map avoids all SkyStar onboard peripherals (`PA0` KEY, `PB2` LED,
+Pro `PA4..PA7` W25Q128 SPI Flash, `PC8..PC12/PD2` SDIO TF card) so both variants
+share one PCB and one firmware. Visually verify the HSE crystal (`8.000` MHz on
+standard SkyStar F407) before configuring; common ground, logic-level MOSFET inputs only.
 
-1. RCC: HSE crystal according to board, PLLM = HSE MHz (8 for 8 MHz,
-   25 for 25 MHz), PLLN=336, PLLP=2, PLLQ=7. SYSCLK 168 MHz, AHB /1,
-   APB1 /4 (42 MHz), APB2 /2 (84 MHz); TIM2/TIM3 clocks 84 MHz.
+1. RCC: HSE crystal according to board (SkyStar F407 standard is **8 MHz**,
+   `PLLM = 8`; use `25` only if a variant carries a 25 MHz crystal),
+   PLLN=336, PLLP=2, PLLQ=7. SYSCLK 168 MHz, AHB /1,
+   APB1 /4 (42 MHz), APB2 /2 (84 MHz); TIM3/TIM4 clocks 84 MHz.
    Enable SWD PA13/PA14; choose CubeMX voltage scaling and flash wait states
    for 168 MHz.
-2. TIM2 PWM CH1 PA0 warm / CH2 PA1 cool: prescaler 0, ARR 4199,
+2. TIM4 PWM CH1 PD12 warm / CH2 PD13 cool (AF2): prescaler 0, ARR 4199,
    PWM mode 1 active high, initial pulse 0, ARR preload enabled.
    84 MHz / 4200 = 20 kHz. Do not drive LED directly from GPIO.
-3. TIM3 encoder PA6/PA7: encoder TI1+TI2, ARR 65535, prescaler 0,
+3. TIM3 encoder PC6 (CH1) / PC7 (CH2) (AF2): encoder TI1+TI2, ARR 65535, prescaler 0,
    both input filters ~8, no prescale, rising polarity. PB0 input pull-up
    EXTI falling; app polls the switch to measure short (30 ms minimum)
    and long (800 ms) presses, so EXTI callback needs no blocking work.
@@ -46,7 +50,7 @@ Use the frozen BOM pin table; common ground, logic-level MOSFET inputs only.
    leaves the previous measured Lux unchanged and suspends PID until
    successful reinitialization and reading.
 
-8. Initial bring-up with LED power disconnected: scope TIM2 outputs,
+8. Initial bring-up with LED power disconnected: scope TIM4 outputs (`PD12/PD13`),
    exercise all 8 CMD types on both UARTs, validate immediate ACK/ERR,
    periodic TEL, knob and button, OLED and presence; measure ACK latency
    under combined telemetry/display load, PWM frequency and 300 ms ramp.
