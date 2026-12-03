@@ -1701,6 +1701,22 @@ button:disabled {
     background: rgba(244, 63, 94, 0.34);
 }
 
+.cam-select {
+    max-width: 132px;
+    padding: 4px 7px;
+    font-size: 11px;
+    border-radius: 8px;
+    background: rgba(9, 11, 16, 0.85);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    outline: none;
+    cursor: pointer;
+}
+
+.cam-select:focus {
+    border-color: var(--accent-amber);
+}
+
 .cam-toggle-pill {
     padding: 4px 10px;
     font-size: 11px;
@@ -1715,44 +1731,90 @@ button:disabled {
     background: rgba(244, 63, 94, 0.18);
 }
 
-/* 顶部栏紧凑适配（避免 1366/1440px 窗口标题折行或右侧按钮挤压） */
+/* 顶部栏紧凑适配（确保 1280~1440px 窗口不折行、右侧按钮不裁切） */
 .topbar {
-    gap: 10px;
-    padding: 8px 14px;
+    gap: 8px;
+    padding: 8px 12px;
+}
+
+.brand {
+    gap: 9px;
+    flex-shrink: 1;
+}
+
+.brand-mark {
+    width: 34px;
+    height: 34px;
 }
 
 .brand-title-row {
     flex-wrap: nowrap;
     white-space: nowrap;
+    gap: 6px;
 }
 
-.brand-title,
+.brand-title {
+    font-size: 15px;
+    white-space: nowrap;
+}
+
 .version-pill {
     white-space: nowrap;
+    font-size: 10px;
+    padding: 2px 6px;
+}
+
+.device-active-pill {
+    max-width: 118px;
+    font-size: 10.5px;
+    padding: 2px 7px;
 }
 
 .brand-sub {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 310px;
+    max-width: 245px;
+    font-size: 10.5px;
+}
+
+.topbar-center {
+    gap: 6px;
+    flex-wrap: nowrap;
+}
+
+.hub-nav-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
+}
+
+.seg-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
 }
 
 .topbar-right {
-    gap: 6px;
+    gap: 5px;
     flex-shrink: 0;
 }
 
 .topbar-right .status-badge {
-    padding: 4px 8px;
-    font-size: 11px;
+    padding: 4px 7px;
+    font-size: 10.5px;
     white-space: nowrap;
 }
 
 .topbar-right .icon-action-btn {
-    padding: 5px 9px;
-    font-size: 11.5px;
+    padding: 5px 8px;
+    font-size: 11px;
     white-space: nowrap;
+}
+
+@media (max-width: 1460px) {
+    .brand-sub,
+    #demoToggleBadge {
+        display: none;
+    }
 }
 
 /* 磨砂模态框系统 */

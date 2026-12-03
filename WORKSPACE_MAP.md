@@ -92,7 +92,8 @@ SmartLamp/
 | `static/css/smartlamp.css` | 零外网 CDN 依赖的深炭暖光样式表 + Logitech G HUB 设备卡片发光、模态框与本机摄像头画布样式 | **v2.5 已验收** | 朱鸢兄 |
 | `static/js/smartlamp.js` | 原生 ES6 控制台核心逻辑：SSE 断线重连/轮询、滑块保护、四场景防抖、DPR 三曲线、SOS 倒计时、云端链路状态与鉴权拦截 | **v2.5 已验收** | 朱鸢兄 |
 | `static/js/hub_cloud.js` | Logitech G HUB 设备中心交互：设备画廊、点击台灯选【控制终端 / 3D 实体拆解】、增删改设备、令牌轮换与 ESP32 `config.py` 一键复制、密码锁解锁 | **v2.5 新增** | 朱鸢兄 |
-| `static/js/client_vision.js` | 前端本机电脑摄像头 `getUserMedia` + MediaPipe Hands JS 21 点防误触手势识别、骨架绘制、10Hz 上报云端与高清抓拍上传 | **v2.5 新增** | 朱鸢兄 |
+| `static/js/client_vision.js` | 前端本机电脑摄像头多镜头选择（自动避开虚拟镜头）+ 离线 MediaPipe Hands JS 21 点防误触手势识别、五指角度诊断 HUD、手动按住/捏合调试台与抓拍上传 | **v2.5 已完善** | 朱鸢兄 |
+| `static/vendor/mediapipe/` | 纯本地离线 `@mediapipe/hands` JS / WASM / TFLite 资产（11 个文件，彻底零外网 CDN 依赖） | **v2.5 新增** | 朱鸢兄 |
 | `static/snapshots/` | 报警与手动抓拍截图输出目录（含 `.gitkeep`） | 运行期产物目录 | 后端写入 / 前端展示 |
 
 ### 4. `backend/`、`deploy/` 与 `desktop/` 服务与双形态模块

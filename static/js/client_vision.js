@@ -2,7 +2,9 @@
     "use strict";
 
     const $ = (sel) => document.querySelector(sel);
-    const MEDIAPIPE_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240";
+    const LOCAL_MP_BASE = (window.__SMARTLAMP_STATIC__ || "/static/") + "vendor/mediapipe";
+    const CAM_STORAGE_KEY = "smartlamp_selected_camera_id_v25";
+    const VIRTUAL_CAM_RE = /iriun|obs|virtual|droidcam|epoccam|snap camera|manycam|ivcam/i;
     const CONNECTIONS = [
         [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
         [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16],
@@ -210,15 +212,11 @@
         if (mpReady && hands) return true;
         try {
             if (!window.Hands) {
-                try {
-                    await loadScript((window.__SMARTLAMP_STATIC__ || "/static/") + "vendor/mediapipe/hands.js");
-                } catch (_) {
-                    await loadScript(`${MEDIAPIPE_CDN}/hands.js`);
-                }
+                await loadScript(`${LOCAL_MP_BASE}/hands.js`);
             }
             if (!window.Hands) return false;
             hands = new window.Hands({
-                locateFile: (file) => `${MEDIAPIPE_CDN}/${file}`
+                locateFile: (file) => `${LOCAL_MP_BASE}/${file}`
             });
             hands.setOptions({
                 maxNumHands: 1,
@@ -310,31 +308,101 @@
         return canvas.toDataURL("image/jpeg", 0.85);
     }
 
+    let selectedCameraId = (() => {
+        try { return localStorage.getItem(CAM_STORAGE_KEY) || ""; } catch (_) { return ""; }
+    })();
+
+    async function refreshCameraList(preferredId = selectedCameraId) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+        const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+        const select = $("#clientCamSelect");
+        if (select) {
+            const frag = document.createDocumentFragment();
+            const autoOpt = document.createElement("option");
+            autoOpt.value = "";
+            autoOpt.textContent = "自动物理镜头";
+            frag.appendChild(autoOpt);
+            devices.forEach((dev, idx) => {
+                const opt = document.createElement("option");
+                opt.value = dev.deviceId;
+                const name = dev.label || `摄像头 #${idx + 1}`;
+                opt.textContent = VIRTUAL_CAM_RE.test(name) ? `[虚拟] ${name}` : name;
+                frag.appendChild(opt);
+            });
+            select.replaceChildren(frag);
+            if (preferredId && devices.some((d) => d.deviceId === preferredId)) {
+                select.value = preferredId;
+            } else {
+                select.value = "";
+            }
+        }
+        return devices;
+    }
+
+    async function pickCameraDeviceId() {
+        const devices = await refreshCameraList(selectedCameraId);
+        if (selectedCameraId && devices.some((d) => d.deviceId === selectedCameraId)) {
+            return selectedCameraId;
+        }
+        const physical = devices.find((d) => d.label && !VIRTUAL_CAM_RE.test(d.label));
+        if (physical) return physical.deviceId;
+        const nonVirtual = devices.find((d) => !VIRTUAL_CAM_RE.test(d.label || ""));
+        return nonVirtual ? nonVirtual.deviceId : (devices[0]?.deviceId || "");
+    }
+
     function syncCamButtons() {
         const hdr = $("#headerClientCamBtn");
         if (hdr) {
             hdr.classList.toggle("active", active);
             hdr.textContent = active ? "关闭本机镜头" : "开启本机镜头";
         }
-        $("#stopClientCamHudBtn")?.classList.toggle("hidden", !active);
         $("#visionDiagBar")?.classList.toggle("hidden", !active);
     }
 
-    async function startCamera() {
-        if (active) return;
+    async function openCameraStream(deviceId) {
+        const videoConstraints = { width: { ideal: 640 }, height: { ideal: 480 } };
+        if (deviceId) {
+            videoConstraints.deviceId = { exact: deviceId };
+        }
+        try {
+            return await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+        } catch (_) {
+            return await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+        }
+    }
+
+    async function startCamera(explicitDeviceId = null) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             api().toast("当前纯 HTTP 公网地址被浏览器禁用了摄像头：请使用配套 SmartLamp Hub 桌面软件或 HTTPS 域名开启！");
             return;
         }
+        if (active) {
+            if (stream) {
+                stream.getTracks().forEach((t) => t.stop());
+                stream = null;
+            }
+        }
+        let targetId = explicitDeviceId !== null ? explicitDeviceId : await pickCameraDeviceId();
         try {
-            stream = await navigator.mediaDevices.getUserMedia({
-                video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
-                audio: false
-            });
+            stream = await openCameraStream(targetId);
         } catch (err) {
-            api().toast(`无法打开本机摄像头：${err.message || "请检查权限"}`);
+            api().toast(`无法打开本机摄像头：${err.message || "请检查权限或切换其他镜头"}`);
             return;
         }
+
+        // 获得权限后再刷新一次完整摄像头名称；若刚选到的是虚拟镜头且存在物理镜头，自动切换至物理镜头
+        const currentTrackId = stream.getVideoTracks()[0]?.getSettings?.().deviceId || targetId;
+        const allCams = await refreshCameraList(selectedCameraId || currentTrackId);
+        if (!selectedCameraId && explicitDeviceId === null) {
+            const curCam = allCams.find((d) => d.deviceId === currentTrackId);
+            const physical = allCams.find((d) => d.label && !VIRTUAL_CAM_RE.test(d.label));
+            if (curCam && VIRTUAL_CAM_RE.test(curCam.label || "") && physical && physical.deviceId !== currentTrackId) {
+                stream.getTracks().forEach((t) => t.stop());
+                stream = await openCameraStream(physical.deviceId);
+                if ($("#clientCamSelect")) $("#clientCamSelect").value = physical.deviceId;
+            }
+        }
+
         const video = $("#clientCamVideo");
         const overlay = $("#clientCamOverlay");
         const fallback = $("#visionFallback");
@@ -342,6 +410,7 @@
         video.srcObject = stream;
         await video.play();
 
+        const wasActive = active;
         active = true;
         window.__SMARTLAMP_CLIENT_CAM__ = true;
         serverFeed?.classList.add("hidden");
@@ -350,16 +419,20 @@
         overlay?.classList.remove("hidden");
         syncCamButtons();
 
-        api().toast("本机摄像头已启动，正在加载 21 点手势识别引擎...");
-        const loaded = await ensureMediaPipe();
-        if (loaded) {
-            api().toast("本机手势识别已就绪（零云端视频流量）");
+        if (!wasActive) {
+            api().toast("本机摄像头已启动，正在加载离线 21 点手势识别引擎...");
+            const loaded = await ensureMediaPipe();
+            if (loaded) {
+                api().toast("离线 21 点手势识别已就绪（零外网 CDN · 零云端视频流量）");
+            } else {
+                api().toast("离线手势模型加载失败，请检查 /static/vendor/mediapipe/ 是否完整");
+            }
+            fpsWindowStart = performance.now();
+            frameCount = 0;
+            frameLoop();
         } else {
-            api().toast("摄像头已开启（当前离线无法加载 MediaPipe JS，可继续用于高清本地抓拍）");
+            api().toast("已切换摄像头画面");
         }
-        fpsWindowStart = performance.now();
-        frameCount = 0;
-        frameLoop();
     }
 
     async function stopCamera(isUnloading = false) {
@@ -525,16 +598,21 @@
         pinchSlider.addEventListener("change", endPinch);
     }
 
-    $("#toggleClientCamBtn")?.addEventListener("click", startCamera);
-    $("#stopClientCamHudBtn")?.addEventListener("click", () => stopCamera(false));
+    $("#toggleClientCamBtn")?.addEventListener("click", () => startCamera());
     $("#headerClientCamBtn")?.addEventListener("click", () => {
         if (active) stopCamera(false);
         else startCamera();
+    });
+    $("#clientCamSelect")?.addEventListener("change", (event) => {
+        selectedCameraId = event.target.value || "";
+        try { localStorage.setItem(CAM_STORAGE_KEY, selectedCameraId); } catch (_) {}
+        if (active) startCamera(selectedCameraId);
     });
     window.addEventListener("pagehide", () => {
         stopManualHold(false);
         stopCamera(true);
     });
+    refreshCameraList();
     syncCamButtons();
 
     window.SmartLampClientVision = {

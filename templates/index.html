@@ -105,7 +105,10 @@
                         <div class="panel-title">边缘视觉手势引擎</div>
                         <div class="panel-subtitle">多帧防误触状态机 · 捏合连续调光 · 长持 1.8s 隐蔽求救</div>
                     </div>
-                    <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                        <select id="clientCamSelect" class="cam-select" title="选择本机摄像头（自动优先物理镜头）">
+                            <option value="">自动物理镜头</option>
+                        </select>
                         <button id="headerClientCamBtn" class="secondary-btn cam-toggle-pill" type="button" title="直接调用本机电脑摄像头进行 21 点手势识别">开启本机镜头</button>
                         <span id="visionFpsBadge" class="hud-mono">FPS --</span>
                     </div>
@@ -138,11 +141,8 @@
                                 <span id="dotGesture" class="dot ok"></span>
                                 <span id="gestureStatusText">等待明确手势</span>
                             </div>
-                            <div style="display:flex;align-items:center;gap:6px">
-                                <button id="stopClientCamHudBtn" class="hud-pill hud-stop-btn hidden" type="button">关闭本机镜头</button>
-                                <div class="hud-pill hud-mono">
-                                    CONF <span id="confidenceText">0.00</span>
-                                </div>
+                            <div class="hud-pill hud-mono">
+                                CONF <span id="confidenceText">0.00</span>
                             </div>
                         </div>
 
