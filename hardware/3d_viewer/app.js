@@ -2758,6 +2758,19 @@
     renderer.render(scene, camera);
   }
 
+  // 暴露实体 CAD 与云端联动桥接钩子
+  window.SmartLamp3D = {
+    scene,
+    camera,
+    controls,
+    state,
+    partsRegistry,
+    applyXray,
+    updateLightingVisuals,
+    setExplodeTarget,
+    flyTo,
+  };
+
   // 初始化
   renderPartsList();
   renderWiringChecklist();

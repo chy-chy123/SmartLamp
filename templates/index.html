@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SmartLamp v2.0 · 视觉手势交互与恒照度护眼台灯控制台</title>
+    <title>SmartLamp Hub v2.5 · 智能护眼台灯云端与视觉交互控制中心</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5a623' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6'/%3E%3Cpath d='M10 22h4'/%3E%3Cpath d='M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z'/%3E%3C/svg%3E">
     <script>
         (function () {
@@ -30,15 +30,21 @@
                 </div>
                 <div style="min-width:0">
                     <div class="brand-title-row">
-                        <span class="brand-title">SmartLamp</span>
-                        <span class="version-pill">STM32F407 · v2.0</span>
+                        <span class="brand-title">SmartLamp Hub</span>
+                        <span class="version-pill">STM32F407 · v2.5</span>
+                        <span id="activeDevicePill" class="device-active-pill" title="当前选中的台灯设备">SmartLamp v2.0 护眼台灯</span>
                     </div>
-                    <div class="brand-sub">视觉手势交互 · 双色温 20kHz 调光 · BH1750 恒照度自适应护眼系统</div>
+                    <div class="brand-sub">G HUB 设备中心 · 云端无线直连 · 视觉手势交互 · 恒照度自适应护眼系统</div>
                 </div>
             </div>
 
             <div class="topbar-center">
-                <div class="segmented" role="tablist" aria-label="交互模式">
+                <div class="hub-nav-pills" role="tablist" aria-label="视图切换">
+                    <button class="hub-nav-btn active" id="navHubBtn" data-view="hub" type="button">设备中心</button>
+                    <button class="hub-nav-btn" id="navControlBtn" data-view="control" type="button">控制终端</button>
+                    <a class="hub-nav-btn hub-nav-link" id="nav3dLink" href="/3d/" title="进入 1:1 真实 STL 实体 3D 结构拆解页">3D 实体拆解</a>
+                </div>
+                <div class="segmented" id="interactionSegmented" role="tablist" aria-label="交互模式">
                     <button class="seg-btn active" data-interaction="gesture" type="button">视觉手势</button>
                     <button class="seg-btn" data-interaction="manual" type="button">触控直控</button>
                     <button class="seg-btn" data-interaction="auto" type="button">恒照度自动</button>
@@ -63,12 +69,35 @@
                     <span id="modeBannerText">仿真演示</span>
                 </button>
                 <button id="snapshotBtn" class="icon-action-btn" type="button">抓拍</button>
+                <button id="logoutBtn" class="icon-action-btn hidden" type="button" title="退出登录锁定控制台">锁定</button>
                 <button id="shutdownBtn" class="icon-action-btn danger" type="button">关机</button>
             </div>
         </header>
 
+        <!-- Logitech G HUB 风格设备中心大厅 -->
+        <section id="deviceHubView" class="hub-view">
+            <div class="hub-hero">
+                <div>
+                    <div class="hub-eyebrow">SMARTLAMP ECOSYSTEM · G HUB DEVICE CENTER</div>
+                    <h1 class="hub-hero-title">选择你的智能硬件，即刻远程操控或 3D 实体拆解</h1>
+                    <p class="hub-hero-sub" id="hubSummaryText">
+                        台灯烧录一次固件即可永久自动连接云端；点击下方设备卡片可进入控制终端或 1:1 实体 3D 结构拆解页。
+                    </p>
+                </div>
+                <div class="hub-hero-actions">
+                    <div class="hub-gateway-pill" id="hubGatewayPill">
+                        <span id="dotHubGateway" class="dot warn"></span>
+                        <span id="hubGatewayText">云端网关检测中...</span>
+                    </div>
+                    <button id="hubAddDeviceBtn" class="primary-btn hub-cta-btn" type="button">+ 添加新设备</button>
+                </div>
+            </div>
+
+            <div id="deviceCardGrid" class="hub-grid"></div>
+        </section>
+
         <!-- 三栏核心工作台 -->
-        <main class="workspace">
+        <main id="controlWorkspace" class="workspace hidden">
             <!-- 左栏：视觉手势识别 + 恒照度 PID 实时闭环曲线 -->
             <section class="panel">
                 <div class="panel-head">
@@ -82,6 +111,8 @@
                 <div class="panel-body">
                     <div class="vision-stage">
                         <img id="videoFeed" class="vision-feed hidden" alt="SmartLamp 实时视觉画面">
+                        <video id="clientCamVideo" class="vision-feed client-cam-video hidden" playsinline muted autoplay></video>
+                        <canvas id="clientCamOverlay" class="vision-overlay hidden"></canvas>
 
                         <div id="visionFallback" class="vision-fallback">
                             <div class="reticle">
@@ -92,10 +123,11 @@
                                     <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.5L3.3 16a2 2 0 0 1 2.8-2.8L8 15"/>
                                 </svg>
                             </div>
-                            <div id="fallbackTitle" style="font-weight:700;color:#e2e8f0">视觉预览通道待机 / 仿真模式</div>
-                            <div id="fallbackDesc" style="font-size:11.5px;color:#94a3b8;max-width:300px">
-                                连接摄像头运行 Flask 后自动切入实时骨架画面；当前可直接点击下方手势卡片模拟触发测试。
+                            <div id="fallbackTitle" style="font-weight:700;color:#e2e8f0">视觉预览通道待机 / 云端轻量化模式</div>
+                            <div id="fallbackDesc" style="font-size:11.5px;color:#94a3b8;max-width:320px">
+                                可点击下方按钮直接调用本机电脑摄像头进行 21 点手势识别（零云端视频流量），或点击手势卡片模拟触发。
                             </div>
+                            <button id="toggleClientCamBtn" class="primary-btn client-cam-btn" type="button">开启本机摄像头手势</button>
                         </div>
 
                         <div class="vision-hud-top">
@@ -103,8 +135,11 @@
                                 <span id="dotGesture" class="dot ok"></span>
                                 <span id="gestureStatusText">等待明确手势</span>
                             </div>
-                            <div class="hud-pill hud-mono">
-                                CONF <span id="confidenceText">0.00</span>
+                            <div style="display:flex;align-items:center;gap:6px">
+                                <button id="stopClientCamHudBtn" class="hud-pill hud-stop-btn hidden" type="button">关闭本机镜头</button>
+                                <div class="hud-pill hud-mono">
+                                    CONF <span id="confidenceText">0.00</span>
+                                </div>
                             </div>
                         </div>
 
@@ -506,11 +541,114 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+    <!-- 云端访问密码解锁浮层 -->
+    <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+        <div class="modal-card modal-auth">
+            <div class="hub-eyebrow">SMARTLAMP CLOUD SECURITY</div>
+            <h2 id="authModalTitle" class="modal-title">输入访问口令解锁台灯控制台</h2>
+            <p class="modal-desc">当前云端实例已开启访问保护，验证通过后将自动保持登录会话。</p>
+            <form id="authForm" class="modal-form">
+                <div class="field-group">
+                    <label class="field-label" for="authPasswordInput">控制台访问密码</label>
+                    <input id="authPasswordInput" class="field-input" type="password" autocomplete="current-password" placeholder="请输入 SMARTLAMP_ACCESS_PASSWORD" required>
+                </div>
+                <div id="authErrorText" class="modal-error hidden"></div>
+                <button id="authSubmitBtn" class="primary-btn" style="width:100%;padding:10px" type="submit">解锁进入 SmartLamp Hub</button>
+            </form>
+        </div>
+    </div>
+
+    <!-- 添加新设备向导 + ESP32 一次性配置片段弹窗 -->
+    <div id="addDeviceModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="addDeviceTitle">
+        <div class="modal-card">
+            <div class="modal-head">
+                <div>
+                    <div class="hub-eyebrow">ADD DEVICE · ESP32 一次烧录永久在线</div>
+                    <h2 id="addDeviceTitle" class="modal-title">添加新的 SmartLamp 生态设备</h2>
+                </div>
+                <button id="closeAddDeviceBtn" class="icon-action-btn" type="button">关闭</button>
+            </div>
+            <form id="addDeviceForm" class="modal-form">
+                <div class="field-group">
+                    <label class="field-label" for="newDeviceName">设备显示名称</label>
+                    <input id="newDeviceName" class="field-input" maxlength="48" placeholder="例如：宿舍书桌主台灯" required>
+                </div>
+                <div class="field-row-2">
+                    <div class="field-group">
+                        <label class="field-label" for="newDeviceType">硬件类型</label>
+                        <select id="newDeviceType" class="field-select">
+                            <option value="smartlamp">SmartLamp 护眼台灯</option>
+                            <option value="gps_tag">独立便携 GPS 防丢挂件</option>
+                        </select>
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label" for="newDevicePreset">3D 实体外壳模型</label>
+                        <select id="newDevicePreset" class="field-select">
+                            <option value="pcb_compact">集成 PCB 紧凑版 STL（默认）</option>
+                            <option value="loose_case">散装模块接线透视版</option>
+                            <option value="custom_glb">自定义 3D 模型槽位</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label" for="newDeviceId">自定义设备 ID（选填，留空自动生成）</label>
+                    <input id="newDeviceId" class="field-input" placeholder="仅限字母/数字/-/_，如 lamp-dorm">
+                </div>
+                <div class="dirty-actions">
+                    <button id="submitAddDeviceBtn" class="primary-btn" type="submit">创建设备并生成 ESP32 令牌</button>
+                </div>
+            </form>
+
+            <div id="tokenResultBox" class="token-result hidden">
+                <div class="token-result-title">✅ 设备令牌已签发（仅本次显示明文，请立即复制烧录进 ESP32）</div>
+                <pre id="esp32SnippetPre" class="snippet-pre"></pre>
+                <div class="dirty-actions">
+                    <button id="copySnippetBtn" class="primary-btn" type="button">一键复制 config.py 片段</button>
+                    <button id="doneTokenBtn" class="secondary-btn" type="button">完成并返回设备中心</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- G HUB 点击台灯快捷选择弹窗 -->
+    <div id="deviceActionModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="deviceActionTitle">
+        <div class="modal-card modal-action">
+            <div class="modal-head">
+                <div>
+                    <div class="hub-eyebrow" id="actionDeviceMeta">SMARTLAMP · DEVICE</div>
+                    <h2 id="deviceActionTitle" class="modal-title">SmartLamp v2.0 护眼台灯</h2>
+                </div>
+                <button id="closeActionModalBtn" class="icon-action-btn" type="button">关闭</button>
+            </div>
+            <div class="action-choice-grid">
+                <button id="actionEnterControlBtn" class="action-choice-card primary" type="button">
+                    <span class="action-choice-icon">🎛</span>
+                    <span class="action-choice-title">进入控制终端</span>
+                    <span class="action-choice-desc">远程开关、无级双色温调光、BH1750 恒照度曲线、本机摄像头手势交互与安防布防</span>
+                </button>
+                <button id="actionEnter3dBtn" class="action-choice-card cyan" type="button">
+                    <span class="action-choice-icon">🧊</span>
+                    <span class="action-choice-title">3D 实体结构拆解</span>
+                    <span class="action-choice-desc">1:1 真实 STL 实体外壳爆炸拆解、48 根逐针接线导航与实时灯光同步</span>
+                </button>
+            </div>
+            <div class="action-footer-tools">
+                <button id="actionRenameBtn" class="secondary-btn" type="button">重命名</button>
+                <button id="actionRotateTokenBtn" class="secondary-btn" type="button">重置 ESP32 连接令牌</button>
+                <button id="actionDeleteBtn" class="danger-btn" type="button">删除设备</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         (function () {
-            var s = document.createElement('script');
-            s.src = window.__SMARTLAMP_STATIC__ + 'js/smartlamp.js';
-            document.body.appendChild(s);
+            var files = ['js/smartlamp.js', 'js/hub_cloud.js', 'js/client_vision.js'];
+            files.forEach(function (file) {
+                var s = document.createElement('script');
+                s.src = window.__SMARTLAMP_STATIC__ + file;
+                s.async = false;
+                document.body.appendChild(s);
+            });
         })();
     </script>
 </body>

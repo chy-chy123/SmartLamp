@@ -1,0 +1,340 @@
+(() => {
+    "use strict";
+
+    const $ = (sel) => document.querySelector(sel);
+    const MEDIAPIPE_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240";
+    const CONNECTIONS = [
+        [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
+        [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16],
+        [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]
+    ];
+
+    let active = false;
+    let stream = null;
+    let hands = null;
+    let rafId = null;
+    let busyFrame = false;
+    let lastReportAt = 0;
+    let frameCount = 0;
+    let fpsWindowStart = performance.now();
+    let currentFps = 0;
+    let latestGesture = null;
+    let latestBrightness = null;
+    let latestConfidence = 0;
+    let mpReady = false;
+
+    function api() {
+        return window.SmartLampUI;
+    }
+
+    function dist(a, b) {
+        return Math.hypot((a.x - b.x), (a.y - b.y), ((a.z || 0) - (b.z || 0)));
+    }
+
+    function angleDeg(a, b, c) {
+        const v1 = [a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0)];
+        const v2 = [c.x - b.x, c.y - b.y, (c.z || 0) - (b.z || 0)];
+        const dot = v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
+        const m1 = Math.hypot(...v1);
+        const m2 = Math.hypot(...v2);
+        if (m1 < 1e-6 || m2 < 1e-6) return 0;
+        return Math.acos(Math.max(-1, Math.min(1, dot / (m1 * m2)))) * (180 / Math.PI);
+    }
+
+    function classifyLandmarks(lm) {
+        if (!lm || lm.length < 21) return { gesture: null, brightness: null };
+        const palm = Math.max(dist(lm[0], lm[9]), 1e-4);
+        const thumbAngle = angleDeg(lm[2], lm[3], lm[4]);
+        const idxAngle = angleDeg(lm[5], lm[6], lm[8]);
+        const midAngle = angleDeg(lm[9], lm[10], lm[12]);
+        const ringAngle = angleDeg(lm[13], lm[14], lm[16]);
+        const pinkyAngle = angleDeg(lm[17], lm[18], lm[20]);
+
+        const idxUp = idxAngle > 155;
+        const midUp = midAngle > 155;
+        const ringUp = ringAngle > 155;
+        const pinkyUp = pinkyAngle > 155;
+        const thumbUp = thumbAngle > 150;
+
+        // 1. 双指捏合无级调光（中指/无名/小指未全张开，拇指食指靠近或处于调节区）
+        const pinchRatio = dist(lm[4], lm[8]) / palm;
+        if (pinchRatio < 0.82 && !(midUp && ringUp && pinkyUp) && lm[4].y > lm[3].y - 0.12) {
+            const norm = Math.max(0, Math.min(1, (pinchRatio - 0.14) / 0.66));
+            const bright = Math.round(5 + norm * 95);
+            if (idxAngle > 115 && pinchRatio < 0.72) {
+                return { gesture: "pinch_dim", brightness: bright };
+            }
+        }
+
+        // 2. 五指张开
+        if (thumbUp && idxUp && midUp && ringUp && pinkyUp) {
+            return { gesture: "open_palm", brightness: null };
+        }
+
+        // 3. V 字手势
+        const vSpread = angleDeg(lm[8], lm[5], lm[12]);
+        if (idxUp && midUp && !ringUp && !pinkyUp && vSpread > 18) {
+            return { gesture: "victory", brightness: null };
+        }
+
+        // 4. 竖大拇指
+        const fourCurled = idxAngle < 125 && midAngle < 125 && ringAngle < 125 && pinkyAngle < 125;
+        if (thumbUp && fourCurled && lm[4].y < lm[2].y - 0.05) {
+            return { gesture: "thumb_up", brightness: null };
+        }
+
+        // 5. 紧握拳头 SOS（ROI 有效区 + 指尖收拢贴近掌心）
+        const cx = (lm[0].x + lm[9].x) * 0.5;
+        const cy = (lm[0].y + lm[9].y) * 0.5;
+        const inRoi = cx >= 0.15 && cx <= 0.85 && cy >= 0.15 && cy <= 0.85;
+        const deepCurled = idxAngle < 115 && midAngle < 115 && ringAngle < 115 && pinkyAngle < 115;
+        const tipsTucked =
+            dist(lm[8], lm[0]) < dist(lm[6], lm[0]) * 1.05 &&
+            dist(lm[12], lm[0]) < dist(lm[10], lm[0]) * 1.05 &&
+            dist(lm[16], lm[0]) < dist(lm[14], lm[0]) * 1.05 &&
+            dist(lm[20], lm[0]) < dist(lm[18], lm[0]) * 1.05;
+        const thumbNotUp = lm[4].y >= lm[2].y - 0.03;
+        if (inRoi && deepCurled && tipsTucked && thumbNotUp) {
+            return { gesture: "fist_sos", brightness: null };
+        }
+        return { gesture: null, brightness: null };
+    }
+
+    function drawOverlay(landmarks) {
+        const video = $("#clientCamVideo");
+        const canvas = $("#clientCamOverlay");
+        if (!video || !canvas) return;
+        const w = video.videoWidth || 640;
+        const h = video.videoHeight || 480;
+        if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, w, h);
+
+        // ROI 检测框示意
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 6]);
+        ctx.strokeRect(w * 0.15, h * 0.15, w * 0.70, h * 0.70);
+        ctx.setLineDash([]);
+
+        if (!landmarks) return;
+        ctx.strokeStyle = "#f5a623";
+        ctx.lineWidth = 2.4;
+        CONNECTIONS.forEach(([a, b]) => {
+            const p1 = landmarks[a];
+            const p2 = landmarks[b];
+            ctx.beginPath();
+            ctx.moveTo(p1.x * w, p1.y * h);
+            ctx.lineTo(p2.x * w, p2.y * h);
+            ctx.stroke();
+        });
+        landmarks.forEach((pt, idx) => {
+            ctx.fillStyle = idx === 4 || idx === 8 ? "#38bdf8" : "#fef08a";
+            ctx.beginPath();
+            ctx.arc(pt.x * w, pt.y * h, idx === 4 || idx === 8 ? 5 : 3.2, 0, Math.PI * 2);
+            ctx.fill();
+        });
+    }
+
+    function loadScript(src) {
+        return new Promise((resolve, reject) => {
+            const existing = document.querySelector(`script[src="${src}"]`);
+            if (existing) return resolve();
+            const s = document.createElement("script");
+            s.src = src;
+            s.crossOrigin = "anonymous";
+            s.onload = () => resolve();
+            s.onerror = () => reject(new Error(`无法加载 ${src}`));
+            document.head.appendChild(s);
+        });
+    }
+
+    async function ensureMediaPipe() {
+        if (mpReady && hands) return true;
+        try {
+            if (!window.Hands) {
+                try {
+                    await loadScript((window.__SMARTLAMP_STATIC__ || "/static/") + "vendor/mediapipe/hands.js");
+                } catch (_) {
+                    await loadScript(`${MEDIAPIPE_CDN}/hands.js`);
+                }
+            }
+            if (!window.Hands) return false;
+            hands = new window.Hands({
+                locateFile: (file) => `${MEDIAPIPE_CDN}/${file}`
+            });
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 0,
+                minDetectionConfidence: 0.7,
+                minTrackingConfidence: 0.6
+            });
+            hands.onResults((results) => {
+                const lm = results?.multiHandLandmarks?.[0] || null;
+                drawOverlay(lm);
+                if (lm) {
+                    const score = results?.multiHandedness?.[0]?.score ?? 0.9;
+                    const res = classifyLandmarks(lm);
+                    latestGesture = res.gesture;
+                    latestBrightness = res.brightness;
+                    latestConfidence = Number(score.toFixed(2));
+                } else {
+                    latestGesture = null;
+                    latestBrightness = null;
+                    latestConfidence = 0;
+                }
+            });
+            mpReady = true;
+            return true;
+        } catch (err) {
+            console.warn("[SmartLamp] MediaPipe JS load failed:", err);
+            return false;
+        }
+    }
+
+    async function reportGestureTick() {
+        if (!active) return;
+        const now = performance.now();
+        if (now - lastReportAt < 110) return;
+        lastReportAt = now;
+        try {
+            const payload = {
+                gesture: latestGesture,
+                active: Boolean(latestGesture),
+                confidence: latestConfidence,
+                fps: Number(currentFps.toFixed(1)),
+                camera_ready: true
+            };
+            if (latestGesture === "pinch_dim" && latestBrightness !== null) {
+                payload.brightness = latestBrightness;
+            }
+            const res = await api().post("/api/vision/client_gesture", payload);
+            if (res.triggered === "fist_sos") {
+                const b64 = captureSnapshotBase64();
+                if (b64) {
+                    api().post("/api/snapshot", { image_base64: b64 }).catch(() => {});
+                }
+            }
+            if (res.state) api().render(res.state);
+        } catch (_) {}
+    }
+
+    async function frameLoop() {
+        if (!active) return;
+        const video = $("#clientCamVideo");
+        frameCount += 1;
+        const now = performance.now();
+        if (now - fpsWindowStart >= 1000) {
+            currentFps = (frameCount * 1000) / (now - fpsWindowStart);
+            frameCount = 0;
+            fpsWindowStart = now;
+        }
+        if (mpReady && hands && video && video.readyState >= 2 && !busyFrame) {
+            busyFrame = true;
+            try {
+                await hands.send({ image: video });
+            } catch (_) {}
+            busyFrame = false;
+        }
+        reportGestureTick();
+        rafId = window.requestAnimationFrame(frameLoop);
+    }
+
+    function captureSnapshotBase64() {
+        const video = $("#clientCamVideo");
+        if (!active || !video || !video.videoWidth) return null;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.min(960, video.videoWidth);
+        canvas.height = Math.round(canvas.width * (video.videoHeight / video.videoWidth));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL("image/jpeg", 0.85);
+    }
+
+    async function startCamera() {
+        if (active) return;
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            api().toast("当前纯 HTTP 公网地址被浏览器禁用了摄像头：请使用配套 SmartLamp Hub 桌面软件或 HTTPS 域名开启！");
+            return;
+        }
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+                audio: false
+            });
+        } catch (err) {
+            api().toast(`无法打开本机摄像头：${err.message || "请检查权限"}`);
+            return;
+        }
+        const video = $("#clientCamVideo");
+        const overlay = $("#clientCamOverlay");
+        const fallback = $("#visionFallback");
+        const serverFeed = $("#videoFeed");
+        video.srcObject = stream;
+        await video.play();
+
+        active = true;
+        window.__SMARTLAMP_CLIENT_CAM__ = true;
+        serverFeed?.classList.add("hidden");
+        fallback?.classList.add("hidden");
+        video.classList.remove("hidden");
+        overlay?.classList.remove("hidden");
+        $("#stopClientCamHudBtn")?.classList.remove("hidden");
+
+        api().toast("本机摄像头已启动，正在加载 21 点手势识别引擎...");
+        const loaded = await ensureMediaPipe();
+        if (loaded) {
+            api().toast("本机手势识别已就绪（零云端视频流量）");
+        } else {
+            api().toast("摄像头已开启（当前离线无法加载 MediaPipe JS，可继续用于高清本地抓拍）");
+        }
+        fpsWindowStart = performance.now();
+        frameCount = 0;
+        frameLoop();
+    }
+
+    async function stopCamera() {
+        if (!active) return;
+        active = false;
+        window.__SMARTLAMP_CLIENT_CAM__ = false;
+        if (rafId) window.cancelAnimationFrame(rafId);
+        rafId = null;
+        if (stream) {
+            stream.getTracks().forEach((t) => t.stop());
+            stream = null;
+        }
+        const video = $("#clientCamVideo");
+        const overlay = $("#clientCamOverlay");
+        if (video) {
+            video.srcObject = null;
+            video.classList.add("hidden");
+        }
+        overlay?.classList.add("hidden");
+        $("#visionFallback")?.classList.remove("hidden");
+        $("#stopClientCamHudBtn")?.classList.add("hidden");
+        try {
+            await api().post("/api/vision/client_gesture", {
+                gesture: null,
+                active: false,
+                camera_ready: false,
+                fps: 0,
+                confidence: 0
+            });
+        } catch (_) {}
+        api().toast("已关闭本机摄像头");
+    }
+
+    $("#toggleClientCamBtn")?.addEventListener("click", startCamera);
+    $("#stopClientCamHudBtn")?.addEventListener("click", stopCamera);
+    window.addEventListener("pagehide", stopCamera);
+
+    window.SmartLampClientVision = {
+        isActive: () => active,
+        startCamera,
+        stopCamera,
+        captureSnapshotBase64
+    };
+})();

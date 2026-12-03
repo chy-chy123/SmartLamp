@@ -17,11 +17,15 @@ SmartLamp/
 ├── HANDOFF_WAVE1.md                 # v2.0 第一阶段实测结果与前后端复核交接清单
 ├── README.md                        # v2.0 项目总览、快速启动与全套测试说明
 ├── requirements.txt                 # PC 端运行及测试依赖（flask, opencv-python, mediapipe, numpy, pyserial, pytest）
+├── requirements-server.txt          # 阿里云 Linux 无摄像头精简依赖（flask, gunicorn, opencv-python-headless, numpy, pyserial）
 ├── pytest.ini                       # pytest 根路径与 tests/ 发现配置
-├── app.py                           # ≤250 行 Flask 工厂入口，组装 backend 服务
-├── backend/                         # v2.0 配置、协议、仿真、设备、视觉、安防、状态与 API 模块
-├── templates/                       # Web 控制台 HTML 模板（朱鸢兄专属前端领地）
-├── static/                          # 前端静态资源（css 保持原样、js 联动逻辑）与抓拍目录
+├── app.py                           # Flask 工厂入口，组装 backend 与云端多设备服务
+├── wsgi.py                          # Gunicorn 单进程多线程生产入口（自动拉起后台心跳与云端 TCP 网关）
+├── backend/                         # v2.5 配置、协议、仿真、多设备注册表、云端反向 TCP 网关、视觉、安防与 API 模块
+├── templates/                       # Web 控制台 HTML 模板（Logitech G HUB 设备中心 + 三栏控制台）
+├── static/                          # 前端静态资源（G HUB 样式/脚本、本机摄像头 MediaPipe JS 手势引擎与抓拍目录）
+├── deploy/                          # 阿里云 Ubuntu 24.04 一键部署脚本、systemd 服务、Nginx 配置与零基础部署文档
+├── desktop/                         # SmartLamp Hub Windows 桌面双形态客户端（127.0.0.1 安全代理桥 + 一键打包 .exe 脚本）
 ├── config/                          # 本地配置模板与环境变量说明
 ├── docs/                            # v2.0 冻结基准文档、任务看板及 v1.0 历史资料
 ├── firmware/                        # 下位机固件目录（v2.0 HAL 应用层与 ESP32 网关）
@@ -63,6 +67,8 @@ SmartLamp/
 | `docs/V2_终极采购清单与可行性验算.md` | 含 2020 铝型材灯架+30mm 铝灯槽 COB 无颗粒光源、全链路电学/电流/发热/防翻倒数学验算、精准开票下单关键词与零烧板 4 步上电 SOP | **v2.0 实操采购圣经** | 朱鸢兄 |
 | `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层集成转接底板 PCB 物理孔位冻结、分区布局、嘉立创封装库与 16 组完整电气网络表（供队友 A 画板打样） | **v2.0 进阶 PCB 规范** | 朱鸢兄 / 队友 A |
 | `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` TCP:9000 原样透传与串口统一帧协议、先 Gamma 后色温分配公式、`FOCUS`/`NIGHT`/雷达联动规则、防误触手势状态机与 Web REST/SSE 契约 | **v2.0 唯一协议基准（已同步 Opus 评审修订）** | 朱鸢兄 |
+| `docs/V2.5_云端多设备与G_HUB架构冻结.md` | v2.5 云端反向 TCP 认证握手（`AUTH:`）、多设备注册表、G HUB 设备中心 API、客户端摄像头手势上报、访问密码鉴权与阿里云 Ubuntu 24.04 部署契约 | **v2.5 云端与 G HUB 冻结契约** | 朱鸢兄 |
+| `docs/WORKORDER_V25_CLOUD_BACKEND.md` | 派发给 Codex CLI 的 v2.5 云端后端、ESP32 双模拨号网关与阿里云部署套件保姆级工单 | **已实证验收合流** | 朱鸢兄 / Codex |
 | `docs/WORKORDER_OPUS_REVIEW_REWORK.md` | 派发给 Codex 的软件封板前最后一轮深度返工工单（Gamma、PID 分段渐变、模式/雷达联动、握拳防误报、摄像头解耦、TCP 透传与 `seq` 校验） | **已验收合流（软件封板）** | 朱鸢兄 / Codex |
 | `docs/V2_项目总作战计划书与团队分工.md` | SmartLamp v2.0 落地总作战计划书：第一棒重构规格工单、可开票硬件/仪器采购清单、线下 4 人团队分工与核心学习路线 | **v2.0 现行作战总纲** | 朱鸢兄 |
 | `docs/superpowers/specs/2026-12-01-smartlamp-wave1-design.md` | SmartLamp v2.0 第一阶段模块化设计记录 | **已记录** | `assistant` |
@@ -82,23 +88,30 @@ SmartLamp/
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `templates/index.html` | 新一代“深夜书房 · 暖光科技”v2.0 Web 控制台 HTML（含内联 SVG 图标、SSE 状态灯、报警横幅、通道密钥安全配置与安防抓拍画廊） | **v2.0 第四棒合流总验收通过** | 朱鸢兄 |
-| `static/css/smartlamp.css` | 零外网 CDN 依赖的本地深炭暖光样式表、开关灯与双色温光晕联动及窄屏响应式排版 | **v2.0 第四棒合流总验收通过** | 朱鸢兄 |
-| `static/js/smartlamp.js` | 原生 ES6 前端逻辑：SSE 断线重连/单定时器轮询、滑块拖拽保护、四场景防抖与模式同步、DPR 高清三曲线、SOS 1.8s 倒计时与松手归零、表单防覆写与抓拍回放 | **v2.0 第四棒合流总验收通过** | 朱鸢兄 |
+| `templates/index.html` | SmartLamp Hub v2.5（Logitech G HUB 风格设备中心大厅 + 深夜书房三栏控制台 + 添加设备/ESP32 令牌生成弹窗 + 云端密码解锁浮层 + 本机镜头手势舞台） | **v2.5 已验收** | 朱鸢兄 |
+| `static/css/smartlamp.css` | 零外网 CDN 依赖的深炭暖光样式表 + Logitech G HUB 设备卡片发光、模态框与本机摄像头画布样式 | **v2.5 已验收** | 朱鸢兄 |
+| `static/js/smartlamp.js` | 原生 ES6 控制台核心逻辑：SSE 断线重连/轮询、滑块保护、四场景防抖、DPR 三曲线、SOS 倒计时、云端链路状态与鉴权拦截 | **v2.5 已验收** | 朱鸢兄 |
+| `static/js/hub_cloud.js` | Logitech G HUB 设备中心交互：设备画廊、点击台灯选【控制终端 / 3D 实体拆解】、增删改设备、令牌轮换与 ESP32 `config.py` 一键复制、密码锁解锁 | **v2.5 新增** | 朱鸢兄 |
+| `static/js/client_vision.js` | 前端本机电脑摄像头 `getUserMedia` + MediaPipe Hands JS 21 点防误触手势识别、骨架绘制、10Hz 上报云端与高清抓拍上传 | **v2.5 新增** | 朱鸢兄 |
 | `static/snapshots/` | 报警与手动抓拍截图输出目录（含 `.gitkeep`） | 运行期产物目录 | 后端写入 / 前端展示 |
 
-### 4. `backend/` v2.0 PC 端服务模块
+### 4. `backend/`、`deploy/` 与 `desktop/` 服务与双形态模块
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backend/config_store.py` | 本地配置默认值、字段校验、局部合并、原子替换与密钥脱敏 | **v2.0 已验收** | `backend`（Codex） |
-| `backend/protocol.py` | v2 `CMD` 编码、自增序号、ACK/ERR/TEL 严格解析 | **v2.0 已验收** | `backend`（Codex） |
-| `backend/pid_sim.py` | 可注入时钟的 200ms PID 闭环、仿真事件、双色温 Gamma PWM | **v2.0 已验收** | `backend`（Codex） |
-| `backend/device_link.py` | ESP32 TCP 长连接 → USB 串口 → Demo，序号应答、实时遥测、心跳熔断与异步发令队列 | **v2.0 已验收** | `backend`（Codex） |
-| `backend/gesture_engine.py` | 21 点手势分类、可注入时钟状态机、MediaPipe 摄像头后台工作线程 | **v2.0 已验收** | `backend`（Codex） |
-| `backend/security.py` | P1 布防/运动检测、Unicode 路径安全抓拍历史、通知提供方校验与冷却 | **v2.0 已验收** | `backend`（Codex） |
-| `backend/state.py` | 线程安全快照、遥测/日志环形历史、SSE 数据源 | **v2.0 已验收** | `backend`（Codex） |
-| `backend/api.py` | 冻结 HTTP 路由、输入校验、SSE 及无摄像头演示接口 | **v2.0 已验收** | `backend`（Codex） |
+| `backend/config_store.py` | 本地配置默认值、字段校验、局部合并、原子替换与密钥脱敏 | **v2.5 已验收** | `backend`（Codex） |
+| `backend/device_registry.py` | 多设备持久化注册表（原子写盘、令牌脱敏与轮换、ESP32 `config.py` 片段生成） | **v2.5 新增已验收** | `backend`（Codex） |
+| `backend/cloud_gateway.py` | 云端反向 TCP 接入网关（`AUTH:` 首帧 3s 超时握手、顶掉僵尸连接、多设备独立会话与心跳） | **v2.5 新增已验收** | `backend`（Codex） |
+| `backend/cloud_api.py` | 云端密码鉴权、多设备 CRUD、客户端手势上报、2MB 图像抓拍解码与 `/3d` 安全静态托管 | **v2.5 新增已验收** | `backend`（Codex） |
+| `backend/protocol.py` | v2 `CMD` 编码、自增序号、ACK/ERR/TEL 严格解析 | **v2.5 已验收** | `backend`（Codex） |
+| `backend/pid_sim.py` | 可注入时钟的 200ms PID 闭环、仿真事件、双色温 Gamma PWM | **v2.5 已验收** | `backend`（Codex） |
+| `backend/device_link.py` | 云端反向 TCP → ESP32 局域网 TCP → USB 串口 → Demo 四级链路与异步发令队列 | **v2.5 已验收** | `backend`（Codex） |
+| `backend/gesture_engine.py` | 21 点手势分类、可注入时钟状态机、MediaPipe 摄像头后台工作线程 | **v2.5 已验收** | `backend`（Codex） |
+| `backend/security.py` | P1 布防/运动检测、Unicode 路径安全抓拍历史、通知提供方校验与冷却 | **v2.5 已验收** | `backend`（Codex） |
+| `backend/state.py` | 线程安全快照、多设备活动状态切换、遥测/日志环形历史、SSE 数据源 | **v2.5 已验收** | `backend`（Codex） |
+| `backend/api.py` | 冻结 HTTP 路由、输入校验、SSE 及无摄像头演示接口 | **v2.5 已验收** | `backend`（Codex） |
+| `deploy/ubuntu24/` | 阿里云 ECS Ubuntu 24.04 一键部署脚本 `install.sh`、`smartlamp.service`、`nginx-smartlamp.conf` 与 `DEPLOY_ALIYUN.md` | **v2.5 新增已验收** | `backend`（Codex） |
+| `desktop/` | Windows 桌面客户端 `smartlamp_hub.py`（`127.0.0.1` 安全代理桥解锁公网 IP 摄像头手势）、`build_exe.ps1` 与说明 | **v2.5 新增已验收** | 朱鸢兄 |
 
 ### 5. `firmware/` 下位机固件区
 
@@ -118,7 +131,7 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `config/smartlamp_config.example.json` | 本地配置示例（ESP32 URL、报警冷却、PushPlus/Server酱密钥字段） | 模板有效 | Codex / DSH |
 | `config/README.md` | 本地配置文件与环境变量优先级说明 | 有效 | - |
-| `hardware/3d_viewer/index.html`、`style.css`、`app.js` | **v2.0 1:1 真实物理结构与接线 Three.js 3D 交互拆解页面**（含离线 `vendor/three.min.js`，支持爆炸拆解、透视、双主题、通电调光/PID 模拟与 6 步装机引导） | **v2.0 现行装机图谱** | 朱鸢兄 |
+| `hardware/3d_viewer/index.html`、`style.css`、`app.js`、`cad_entity_bridge.js`、`vendor/STLLoader.js`、`models/` | **v2.5 实体 CAD STL 装配 + 云端实时同步 3D 拆解页**（加载 OpenSCAD 1:1 真实 STL 实体外壳、48 根逐针接线导航、预留嘉立创 3D PCB 热替换槽位、与云端台灯实时双向联动） | **v2.5 现行装机图谱** | 朱鸢兄 |
 | `hardware/openscad/smartlamp_v2_enclosure.scad`、`export_stl.ps1`、`stl/*.stl` | **v2.0 分件可 3D 打印参数化实体外壳模型**（默认 `146×116×40mm` 集成 PCB 紧凑版，可切换 `210×150×58mm` 散装版；拆分为底座下壳/免支撑顶盖/2020 铝臂加强法兰 3 个闭合 STL） | **v2.0 现行实体模型** | 朱鸢兄 / 队友 A |
 | `hardware/openscad/README.md` | OpenSCAD 分件参数说明、一键导出脚本与嘉立创树脂/尼龙 3D 打印工艺指南 | **v2.0 现行文档** | 朱鸢兄 |
 | `scripts/check_project.py` | 检查冻结文档/backend/前端 JS、编译 app/backend 并枚举串口 | **v2.0 已更新** | DSH |
@@ -133,9 +146,10 @@ SmartLamp/
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backups/SmartLamp_before_opus_review_rework_20261201.zip` | 2026-12-01 Opus 深度评审收口返工与冻结协议修订前完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚（TIM4 PD12/PD13 + TIM3 PC6/PC7）前完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
+| `archive/backups/SmartLamp_before_opus_review_rework_20261201.zip` | 2026-12-01 Opus 深度评审收口返工前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_post_wave4_rework_20261201.zip` | 2026-12-01 第四棒后深度复核 8 处返工精修与文档同步前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_wave4_merge_20261201.zip` | 2026-12-01 第四棒主线合流前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_docs_before_title_sync_20261124.zip` | 2026-11-24 同步定稿题目前历史文档备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

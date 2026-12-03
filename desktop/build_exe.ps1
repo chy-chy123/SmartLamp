@@ -1,0 +1,21 @@
+﻿# 一键打包 SmartLamp Hub 独立 Windows 桌面客户端 (.exe)
+# 用法：在项目根目录运行  powershell -ExecutionPolicy Bypass -File desktop/build_exe.ps1
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$py = Join-Path $root ".venv\Scripts\python.exe"
+if (-not (Test-Path $py)) { $py = "python" }
+
+Write-Host "[1/2] 检查 PyInstaller（如未安装将自动安装；可选安装 pywebview 获得原生嵌入窗口）..." -ForegroundColor Cyan
+& $py -m pip show pyinstaller *> $null
+if ($LASTEXITCODE -ne 0) {
+    & $py -m pip install pyinstaller
+}
+
+Write-Host "[2/2] 打包单文件 SmartLampHub.exe ..." -ForegroundColor Cyan
+Push-Location $root
+try {
+    & $py -m PyInstaller --noconfirm --onefile --windowed --name SmartLampHub "desktop/smartlamp_hub.py"
+    Write-Host "打包完成！可执行文件位于：dist\SmartLampHub.exe" -ForegroundColor Green
+} finally {
+    Pop-Location
+}

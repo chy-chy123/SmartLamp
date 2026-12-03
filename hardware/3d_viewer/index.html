@@ -24,6 +24,10 @@
     </div>
 
     <div class="top-actions">
+      <a class="btn primary" href="/?view=hub" style="text-decoration:none" title="返回 SmartLamp G HUB 设备中心">← 设备中心</a>
+      <a class="btn" href="/?view=control" style="text-decoration:none" title="进入台灯控制终端">控制终端</a>
+      <button class="btn cyan active" id="btnCadRealShell" title="切换 1:1 真实 OpenSCAD 实体 STL 外壳 / 虚拟透视壳">实体 CAD 外壳</button>
+      <button class="btn green active" id="btnCloudSync" title="与云端台灯实时双向同步开关、亮度与色温">☁ 联动云端状态</button>
       <button class="btn" id="btnViewOverview" title="全局全景视角">全局</button>
       <button class="btn" id="btnViewBase" title="俯视透明底座内部全部板卡">底座内景</button>
       <button class="btn" id="btnViewWiring" title="垂直俯视全系统 48 根接线">接线俯视</button>
@@ -186,9 +190,11 @@
     </div>
   </footer>
 
-  <!-- 本地离线 Three.js（零联网依赖，双击即开） -->
+  <!-- 本地离线 Three.js + 实体 STL 加载与云端联动桥接 -->
   <script src="vendor/three.min.js"></script>
   <script src="vendor/OrbitControls.js"></script>
+  <script src="vendor/STLLoader.js"></script>
   <script src="app.js"></script>
+  <script src="cad_entity_bridge.js"></script>
 </body>
 </html>

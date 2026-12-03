@@ -65,6 +65,9 @@
         } catch (error) {
             throw new Error(`服务器返回了无法解析的响应（${response.status}）`);
         }
+        if (response.status === 401) {
+            window.dispatchEvent(new CustomEvent("smartlamp:auth-required"));
+        }
         if (!response.ok || body.ok === false) {
             throw new Error(body.error || `请求失败（${response.status}）`);
         }
@@ -306,7 +309,7 @@
 
         const feed = $("#videoFeed");
         const fallback = $("#visionFallback");
-        if (feed && fallback && vision.camera_ready !== lastCameraReady) {
+        if (feed && fallback && !window.__SMARTLAMP_CLIENT_CAM__ && vision.camera_ready !== lastCameraReady) {
             lastCameraReady = vision.camera_ready;
             if (vision.camera_ready) {
                 feed.src = `/video_feed?t=${Date.now()}`;
@@ -353,25 +356,49 @@
     function updateLinks(links, vision, lamp) {
         if (!links || !vision || !lamp) return;
         const connected = links.active_transport !== "demo" && !links.demo_mode;
+        const isCloud = links.active_transport === "cloud";
         const f407ViaEsp = Boolean(links.esp32_connected && !links.demo_mode);
         const f407Online = Boolean(links.serial_connected || f407ViaEsp);
+        const camOnline = Boolean(vision.camera_ready || window.__SMARTLAMP_CLIENT_CAM__);
         setDot($("#dotMcu"), connected ? "ok" : "warn");
         setDot($("#topoF407Dot"), f407Online ? "ok" : "warn");
         setDot($("#topoEspDot"), links.esp32_connected ? "ok" : (links.esp32_url ? "err" : "warn"));
-        setDot($("#topoCamDot"), vision.camera_ready ? "ok" : "warn");
-        setDot($("#dotCam"), vision.camera_ready ? "ok" : "warn");
-        if ($("#topMcuState")) $("#topMcuState").textContent = connected ? `已连接 · ${links.active_transport}` : "仿真模式";
-        if ($("#topCamState")) $("#topCamState").textContent = vision.camera_ready ? "摄像头已连接" : "视觉待机";
-        if ($("#topoCamTxt")) $("#topoCamTxt").textContent = vision.camera_ready ? "就绪" : "未连接";
-        if ($("#topoEspTxt")) $("#topoEspTxt").textContent = links.esp32_connected ? "已连接" : (links.esp32_url ? "连接失败" : "未配置");
+        setDot($("#topoCamDot"), camOnline ? "ok" : "warn");
+        setDot($("#dotCam"), camOnline ? "ok" : "warn");
+        if ($("#topMcuState")) {
+            $("#topMcuState").textContent = isCloud
+                ? "云端在线 · ESP32"
+                : (connected ? `已连接 · ${links.active_transport}` : "仿真模式");
+        }
+        if ($("#topCamState")) {
+            $("#topCamState").textContent = window.__SMARTLAMP_CLIENT_CAM__
+                ? "本机镜头手势"
+                : (vision.camera_ready ? "摄像头已连接" : "视觉待机");
+        }
+        if ($("#topoCamTxt")) {
+            $("#topoCamTxt").textContent = window.__SMARTLAMP_CLIENT_CAM__
+                ? "本机就绪"
+                : (vision.camera_ready ? "就绪" : "未连接");
+        }
+        if ($("#topoEspTxt")) {
+            $("#topoEspTxt").textContent = isCloud
+                ? "云端直连"
+                : (links.esp32_connected ? "已连接" : (links.esp32_url ? "连接失败" : "待拨号"));
+        }
         if ($("#topoF407Txt")) {
             $("#topoF407Txt").textContent = links.serial_connected
                 ? links.serial_port
-                : (f407ViaEsp ? "经 ESP32 在线" : (links.demo_mode ? "仿真中" : "未连接"));
+                : (f407ViaEsp ? (isCloud ? "云端透传在线" : "经 ESP32 在线") : (links.demo_mode ? "仿真中" : "未连接"));
         }
-        if ($("#modeBannerText")) $("#modeBannerText").textContent = links.demo_mode ? "仿真演示" : `真实链路 · ${links.active_transport}`;
+        if ($("#modeBannerText")) {
+            $("#modeBannerText").textContent = links.demo_mode
+                ? "仿真演示"
+                : (isCloud ? "云端无线实控" : `真实链路 · ${links.active_transport}`);
+        }
         if ($("#metricAck")) $("#metricAck").textContent = links.mcu_last_ack || "暂无回执";
-        if ($("#metricTransport")) $("#metricTransport").textContent = `通道: ${links.demo_mode ? "仿真模式" : links.active_transport}`;
+        if ($("#metricTransport")) {
+            $("#metricTransport").textContent = `通道: ${links.demo_mode ? "仿真模式" : (isCloud ? "云端 TCP 透传" : links.active_transport)}`;
+        }
         if ($("#dotPresence")) setDot($("#dotPresence"), lamp.presence ? "ok" : "warn");
         if ($("#presenceText")) $("#presenceText").textContent = `入座检测: ${lamp.presence ? "有人" : "离座"}`;
     }
@@ -589,6 +616,7 @@
         renderLogs(state.logs || []);
         drawChart(state.telemetry_history || [], state.lamp);
         syncConfigFieldsFromState(state);
+        window.dispatchEvent(new CustomEvent("smartlamp:state", { detail: state }));
     }
 
     function stopPollingFallback() {
@@ -960,7 +988,12 @@
 
         $("#snapshotBtn")?.addEventListener("click", async () => {
             try {
-                const result = await post("/api/snapshot", {});
+                const payload = {};
+                if (window.SmartLampClientVision && window.SmartLampClientVision.isActive()) {
+                    const b64 = window.SmartLampClientVision.captureSnapshotBase64();
+                    if (b64) payload.image_base64 = b64;
+                }
+                const result = await post("/api/snapshot", payload);
                 toast(`抓拍已保存：${result.url}`);
                 await loadSnapshots();
             } catch (error) {
@@ -1106,17 +1139,45 @@
         tick();
     }
 
-    async function initialize() {
-        bindControls();
-        updateControlLabels();
-        window.addEventListener("pagehide", closeStream);
+    async function startLiveSync() {
         try {
             render(await requestJson(stateUrl));
         } catch (error) {
+            if (String(error.message || "").includes("authentication required")) return;
             reportError(error);
         }
         await Promise.all([loadConfig(), loadSnapshots()]);
         connectStream();
+    }
+
+    async function initialize() {
+        bindControls();
+        updateControlLabels();
+        window.addEventListener("pagehide", closeStream);
+        window.SmartLampUI = {
+            render,
+            requestJson,
+            post,
+            toast,
+            startLiveSync,
+            closeStream,
+            redrawChart: () => {
+                if (latestState) drawChart(latestState.telemetry_history || [], latestState.lamp);
+            },
+            getLatestState: () => latestState,
+            loadSnapshots
+        };
+        try {
+            const auth = await requestJson("/api/auth/status");
+            window.dispatchEvent(new CustomEvent("smartlamp:auth-status", { detail: auth }));
+            if (auth.auth_required && !auth.authenticated) {
+                window.dispatchEvent(new CustomEvent("smartlamp:auth-required"));
+                return;
+            }
+        } catch (error) {
+            console.warn("[SmartLamp] auth status check failed", error);
+        }
+        await startLiveSync();
         if (window.ResizeObserver && $("#luxChart")) {
             new ResizeObserver(() => {
                 if (latestState) drawChart(latestState.telemetry_history || [], latestState.lamp);
