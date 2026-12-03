@@ -297,7 +297,45 @@ def find_chromium_app_browser() -> str | None:
     return None
 
 
-def launch_ui(local_url: str) -> None:
+def ensure_camera_permission(profile_dir: Path, port: int) -> None:
+    """在 SmartLampHub 专属隔离浏览器目录中为本地代理端口写入摄像头允许权限，避免无地址栏模式下被静默拒绝。"""
+    default_dir = profile_dir / "Default"
+    default_dir.mkdir(parents=True, exist_ok=True)
+    prefs_path = default_dir / "Preferences"
+    prefs = {}
+    if prefs_path.is_file():
+        try:
+            loaded = json.loads(prefs_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                prefs = loaded
+        except (OSError, json.JSONDecodeError):
+            prefs = {}
+    exceptions = (
+        prefs.setdefault("profile", {})
+        .setdefault("content_settings", {})
+        .setdefault("exceptions", {})
+    )
+    camera_map = exceptions.setdefault("media_stream_camera", {})
+    camera_map[f"http://127.0.0.1:{port},*"] = {
+        "last_modified": "13380000000000000",
+        "setting": 1,
+    }
+    prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
+
+
+def bind_local_proxy(state: ProxyState) -> ThreadingHTTPServer:
+    """优先固定绑定 127.0.0.1:18520（便于浏览器持久记住站点权限），被占用时顺延兜底。"""
+    handler = make_handler(state)
+    for candidate_port in (18520, 18521, 18522, 0):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", candidate_port), handler)
+        except OSError:
+            if candidate_port == 0:
+                raise
+    raise OSError("Unable to bind local proxy port")
+
+
+def launch_ui(local_url: str, port: int) -> None:
     try:
         import webview  # type: ignore
 
@@ -311,6 +349,7 @@ def launch_ui(local_url: str) -> None:
     if browser:
         profile_dir = config_file_path().parent / "app_profile"
         profile_dir.mkdir(parents=True, exist_ok=True)
+        ensure_camera_permission(profile_dir, port)
         proc = subprocess.Popen([
             browser,
             f"--app={local_url}",
@@ -339,14 +378,14 @@ def main():
     if args.server:
         save_desktop_config(state.server_url, state.access_password)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+    server = bind_local_proxy(state)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
     start_path = "/_desktop/setup" if (args.setup or not state.server_url) else "/"
     try:
-        launch_ui(f"http://127.0.0.1:{port}{start_path}")
+        launch_ui(f"http://127.0.0.1:{port}{start_path}", port)
     finally:
         server.shutdown()
         server.server_close()
