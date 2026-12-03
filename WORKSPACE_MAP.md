@@ -134,7 +134,8 @@ SmartLamp/
 | `hardware/3d_viewer/index.html`、`style.css`、`app.js`、`cad_entity_bridge.js`、`vendor/STLLoader.js`、`models/` | **v2.5 实体 CAD STL 装配 + 云端实时同步 3D 拆解页**（加载 OpenSCAD 1:1 真实 STL 实体外壳、48 根逐针接线导航、预留嘉立创 3D PCB 热替换槽位、与云端台灯实时双向联动） | **v2.5 现行装机图谱** | 朱鸢兄 |
 | `hardware/openscad/smartlamp_v2_enclosure.scad`、`export_stl.ps1`、`stl/*.stl` | **v2.0 分件可 3D 打印参数化实体外壳模型**（默认 `146×116×40mm` 集成 PCB 紧凑版，可切换 `210×150×58mm` 散装版；拆分为底座下壳/免支撑顶盖/2020 铝臂加强法兰 3 个闭合 STL） | **v2.0 现行实体模型** | 朱鸢兄 / 队友 A |
 | `hardware/openscad/README.md` | OpenSCAD 分件参数说明、一键导出脚本与嘉立创树脂/尼龙 3D 打印工艺指南 | **v2.0 现行文档** | 朱鸢兄 |
-| `scripts/check_project.py` | 检查冻结文档/backend/前端 JS、编译 app/backend 并枚举串口 | **v2.0 已更新** | DSH |
+| `scripts/check_project.py` | 检查冻结文档/backend/前端 JS、编译 app/backend 并枚举串口 | **v2.5 已更新** | DSH / Codex |
+| `scripts/virtual_lamp_client.py` | **v2.5 虚拟实体台灯 TCP 客户端**：硬件未到货前主动拨号云端 `TCP:9000` 模拟 ESP32+STM32 全链路 `AUTH`/`CMD`/`ACK`/`TEL` 闭环 | **v2.5 新增** | 朱鸢兄 |
 | `tests/test_protocol.py` | v2 CMD/ACK/ERR/TEL 帧与越界测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |

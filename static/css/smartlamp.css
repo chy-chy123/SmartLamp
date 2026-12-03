@@ -1911,3 +1911,111 @@ button:disabled {
         grid-template-columns: 1fr;
     }
 }
+
+
+/* 前端手势实时诊断 HUD & 手动模拟调试台 */
+.vision-diag-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 7px 9px;
+    border-radius: 10px;
+    background: rgba(9, 11, 16, 0.78);
+    border: 1px solid var(--border-subtle);
+}
+
+.diag-chip {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba(30, 41, 59, 0.65);
+    color: var(--text-secondary);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.diag-chip.ok {
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.42);
+    background: rgba(16, 185, 129, 0.14);
+}
+
+.diag-chip.warn {
+    color: #fcd34d;
+    border-color: rgba(245, 166, 35, 0.42);
+    background: rgba(245, 166, 35, 0.14);
+}
+
+.diag-chip.sos {
+    color: #fda4af;
+    border-color: rgba(244, 63, 94, 0.52);
+    background: rgba(244, 63, 94, 0.16);
+}
+
+.diag-result {
+    margin-left: auto;
+    font-weight: 700;
+}
+
+.manual-sim-panel {
+    border-radius: 11px;
+    background: rgba(12, 16, 24, 0.8);
+    border: 1px solid var(--border-subtle);
+    padding: 7px 10px;
+}
+
+.manual-sim-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #cbd5e1;
+    list-style: none;
+    user-select: none;
+}
+
+.manual-sim-summary::-webkit-details-marker {
+    display: none;
+}
+
+.manual-sim-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.manual-sim-tip {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    line-height: 1.45;
+}
+
+.hold-btn-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+}
+
+.hold-sim-btn {
+    padding: 6px 8px;
+    font-size: 11px;
+    user-select: none;
+    touch-action: none;
+}
+
+.hold-sim-btn.holding {
+    box-shadow: 0 0 0 2px rgba(245, 166, 35, 0.65);
+    filter: brightness(1.15);
+}
+
+.manual-pinch-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}

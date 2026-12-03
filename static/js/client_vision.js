@@ -41,8 +41,16 @@
         return Math.acos(Math.max(-1, Math.min(1, dot / (m1 * m2)))) * (180 / Math.PI);
     }
 
+    const GESTURE_CN = {
+        open_palm: "五指张开",
+        victory: "V 字手势",
+        pinch_dim: "捏合调光",
+        thumb_up: "竖大拇指",
+        fist_sos: "紧握拳 SOS"
+    };
+
     function classifyLandmarks(lm) {
-        if (!lm || lm.length < 21) return { gesture: null, brightness: null };
+        if (!lm || lm.length < 21) return { gesture: null, brightness: null, diag: null };
         const palm = Math.max(dist(lm[0], lm[9]), 1e-4);
         const thumbAngle = angleDeg(lm[2], lm[3], lm[4]);
         const idxAngle = angleDeg(lm[5], lm[6], lm[8]);
@@ -56,34 +64,7 @@
         const pinkyUp = pinkyAngle > 155;
         const thumbUp = thumbAngle > 150;
 
-        // 1. 双指捏合无级调光（中指/无名/小指未全张开，拇指食指靠近或处于调节区）
         const pinchRatio = dist(lm[4], lm[8]) / palm;
-        if (pinchRatio < 0.82 && !(midUp && ringUp && pinkyUp) && lm[4].y > lm[3].y - 0.12) {
-            const norm = Math.max(0, Math.min(1, (pinchRatio - 0.14) / 0.66));
-            const bright = Math.round(5 + norm * 95);
-            if (idxAngle > 115 && pinchRatio < 0.72) {
-                return { gesture: "pinch_dim", brightness: bright };
-            }
-        }
-
-        // 2. 五指张开
-        if (thumbUp && idxUp && midUp && ringUp && pinkyUp) {
-            return { gesture: "open_palm", brightness: null };
-        }
-
-        // 3. V 字手势
-        const vSpread = angleDeg(lm[8], lm[5], lm[12]);
-        if (idxUp && midUp && !ringUp && !pinkyUp && vSpread > 18) {
-            return { gesture: "victory", brightness: null };
-        }
-
-        // 4. 竖大拇指
-        const fourCurled = idxAngle < 125 && midAngle < 125 && ringAngle < 125 && pinkyAngle < 125;
-        if (thumbUp && fourCurled && lm[4].y < lm[2].y - 0.05) {
-            return { gesture: "thumb_up", brightness: null };
-        }
-
-        // 5. 紧握拳头 SOS（ROI 有效区 + 指尖收拢贴近掌心）
         const cx = (lm[0].x + lm[9].x) * 0.5;
         const cy = (lm[0].y + lm[9].y) * 0.5;
         const inRoi = cx >= 0.15 && cx <= 0.85 && cy >= 0.15 && cy <= 0.85;
@@ -94,10 +75,83 @@
             dist(lm[16], lm[0]) < dist(lm[14], lm[0]) * 1.05 &&
             dist(lm[20], lm[0]) < dist(lm[18], lm[0]) * 1.05;
         const thumbNotUp = lm[4].y >= lm[2].y - 0.03;
+
+        const diag = {
+            thumbAngle: Math.round(thumbAngle),
+            idxAngle: Math.round(idxAngle),
+            midAngle: Math.round(midAngle),
+            ringAngle: Math.round(ringAngle),
+            pinkyAngle: Math.round(pinkyAngle),
+            pinchRatio: Number(pinchRatio.toFixed(2)),
+            inRoi,
+            deepCurled
+        };
+
+        // 1. 优先识别标准紧握拳 SOS（防止握拳过程中被误判成捏合调光）
         if (inRoi && deepCurled && tipsTucked && thumbNotUp) {
-            return { gesture: "fist_sos", brightness: null };
+            return { gesture: "fist_sos", brightness: null, diag };
         }
-        return { gesture: null, brightness: null };
+
+        // 2. 五指张开
+        if (thumbUp && idxUp && midUp && ringUp && pinkyUp) {
+            return { gesture: "open_palm", brightness: null, diag };
+        }
+
+        // 3. V 字手势
+        const vSpread = angleDeg(lm[8], lm[5], lm[12]);
+        if (idxUp && midUp && !ringUp && !pinkyUp && vSpread > 18) {
+            return { gesture: "victory", brightness: null, diag };
+        }
+
+        // 4. 竖大拇指
+        const fourCurled = idxAngle < 125 && midAngle < 125 && ringAngle < 125 && pinkyAngle < 125;
+        if (thumbUp && fourCurled && lm[4].y < lm[2].y - 0.05) {
+            return { gesture: "thumb_up", brightness: null, diag };
+        }
+
+        // 5. 双指捏合无级调光（食指未深握，拇指食指在捏合区间）
+        if (pinchRatio < 0.72 && !(midUp && ringUp && pinkyUp) && idxAngle > 115) {
+            const norm = Math.max(0, Math.min(1, (pinchRatio - 0.14) / 0.58));
+            const bright = Math.round(5 + norm * 95);
+            return { gesture: "pinch_dim", brightness: bright, diag };
+        }
+
+        return { gesture: null, brightness: null, diag };
+    }
+
+    function updateDiagHud(diag, gesture, brightness) {
+        const bar = $("#visionDiagBar");
+        if (!bar) return;
+        bar.classList.toggle("hidden", !active);
+        const setChip = (id, text, cls = "") => {
+            const el = $(id);
+            if (!el) return;
+            el.textContent = text;
+            el.classList.remove("ok", "warn", "sos");
+            if (cls) el.classList.add(cls);
+        };
+        if (!diag) {
+            setChip("#diagThumb", "拇 --°");
+            setChip("#diagIndex", "食 --°");
+            setChip("#diagMiddle", "中 --°");
+            setChip("#diagRing", "无 --°");
+            setChip("#diagPinky", "小 --°");
+            setChip("#diagPinch", "捏合 --");
+            setChip("#diagRoi", "ROI --");
+            setChip("#diagClass", "判定: 未检出手部");
+            return;
+        }
+        setChip("#diagThumb", `拇 ${diag.thumbAngle}°`, diag.thumbAngle > 150 ? "ok" : "");
+        setChip("#diagIndex", `食 ${diag.idxAngle}°`, diag.idxAngle > 155 ? "ok" : (diag.idxAngle < 115 ? "warn" : ""));
+        setChip("#diagMiddle", `中 ${diag.midAngle}°`, diag.midAngle > 155 ? "ok" : (diag.midAngle < 115 ? "warn" : ""));
+        setChip("#diagRing", `无 ${diag.ringAngle}°`, diag.ringAngle > 155 ? "ok" : (diag.ringAngle < 115 ? "warn" : ""));
+        setChip("#diagPinky", `小 ${diag.pinkyAngle}°`, diag.pinkyAngle > 155 ? "ok" : (diag.pinkyAngle < 115 ? "warn" : ""));
+        setChip("#diagPinch", `d/P ${diag.pinchRatio}`, gesture === "pinch_dim" ? "ok" : "");
+        setChip("#diagRoi", diag.inRoi ? "ROI ✓" : "ROI 偏出", diag.inRoi ? "ok" : "sos");
+        const label = gesture
+            ? `${GESTURE_CN[gesture] || gesture}${brightness !== null ? ` ${brightness}%` : ""}`
+            : "无明确手势";
+        setChip("#diagClass", `判定: ${label}`, gesture === "fist_sos" ? "sos" : (gesture ? "ok" : ""));
     }
 
     function drawOverlay(landmarks) {
@@ -181,10 +235,12 @@
                     latestGesture = res.gesture;
                     latestBrightness = res.brightness;
                     latestConfidence = Number(score.toFixed(2));
+                    updateDiagHud(res.diag, res.gesture, res.brightness);
                 } else {
                     latestGesture = null;
                     latestBrightness = null;
                     latestConfidence = 0;
+                    updateDiagHud(null, null, null);
                 }
             });
             mpReady = true;
@@ -261,6 +317,7 @@
             hdr.textContent = active ? "关闭本机镜头" : "开启本机镜头";
         }
         $("#stopClientCamHudBtn")?.classList.toggle("hidden", !active);
+        $("#visionDiagBar")?.classList.toggle("hidden", !active);
     }
 
     async function startCamera() {
@@ -348,13 +405,136 @@
         api().toast("已关闭本机摄像头");
     }
 
+    // ---------------------- 手动模拟与前端手势链路调试台 ----------------------
+    let holdTimer = null;
+    let holdGesture = null;
+    let holdStartedAt = 0;
+    let holdBtnEl = null;
+    let manualPinchTimer = null;
+
+    function setManualStatus(text, color = "#94a3b8") {
+        const el = $("#manualSimStatus");
+        if (el) {
+            el.textContent = text;
+            el.style.color = color;
+        }
+    }
+
+    async function sendManualClientGesture(payload) {
+        try {
+            const res = await api().post("/api/vision/client_gesture", payload);
+            if (res.state) api().render(res.state);
+            if (res.triggered) {
+                setManualStatus(`已触发 → ${res.action || res.triggered}`, res.ignored_by_mode ? "#f59e0b" : "#10b981");
+                api().toast(res.ignored_by_mode
+                    ? "当前非「视觉手势」模式，动作已被模式门控拦截"
+                    : `手势链路验收通过：${res.action || res.triggered}`);
+            } else if (payload.active) {
+                const pct = Math.round((res.gesture_progress || 0) * 100);
+                const ms = Math.round(performance.now() - holdStartedAt);
+                setManualStatus(`按住 ${ms}ms · 进度 ${pct}%`, "#38bdf8");
+            }
+            return res;
+        } catch (err) {
+            setManualStatus(err.message || "上报失败", "#f43f5e");
+            return null;
+        }
+    }
+
+    function stopManualHold(releaseServer = true) {
+        if (holdTimer) window.clearInterval(holdTimer);
+        holdTimer = null;
+        const prev = holdGesture;
+        holdGesture = null;
+        if (holdBtnEl) holdBtnEl.classList.remove("holding");
+        holdBtnEl = null;
+        if (releaseServer && prev) {
+            setManualStatus("已松手归零", "#94a3b8");
+            sendManualClientGesture({ gesture: null, active: false, confidence: 0.99 });
+        }
+    }
+
+    function startManualHold(btn) {
+        stopManualHold(false);
+        holdGesture = btn.dataset.holdGesture;
+        holdBtnEl = btn;
+        holdStartedAt = performance.now();
+        btn.classList.add("holding");
+        const tick = () => {
+            if (!holdGesture) return;
+            sendManualClientGesture({
+                gesture: holdGesture,
+                active: true,
+                confidence: 0.99,
+                fps: 30
+            });
+        };
+        tick();
+        holdTimer = window.setInterval(tick, 100);
+    }
+
+    document.querySelectorAll(".hold-sim-btn").forEach((btn) => {
+        btn.addEventListener("pointerdown", (e) => {
+            e.preventDefault();
+            startManualHold(btn);
+        });
+        btn.addEventListener("pointerup", () => stopManualHold(true));
+        btn.addEventListener("pointerleave", () => {
+            if (holdBtnEl === btn) stopManualHold(true);
+        });
+        btn.addEventListener("pointercancel", () => stopManualHold(true));
+    });
+
+    const pinchSlider = $("#manualPinchSlider");
+    if (pinchSlider) {
+        let pinchSending = false;
+        const sendPinch = () => {
+            const val = Number(pinchSlider.value);
+            if ($("#manualPinchVal")) $("#manualPinchVal").textContent = `${val}%`;
+            if (pinchSending) return;
+            pinchSending = true;
+            sendManualClientGesture({
+                gesture: "pinch_dim",
+                active: true,
+                brightness: val,
+                confidence: 0.99,
+                fps: 30
+            }).finally(() => {
+                pinchSending = false;
+            });
+        };
+        pinchSlider.addEventListener("pointerdown", () => {
+            holdStartedAt = performance.now();
+            sendPinch();
+            if (manualPinchTimer) window.clearInterval(manualPinchTimer);
+            manualPinchTimer = window.setInterval(sendPinch, 110);
+        });
+        pinchSlider.addEventListener("input", () => {
+            if ($("#manualPinchVal")) $("#manualPinchVal").textContent = `${pinchSlider.value}%`;
+        });
+        const endPinch = () => {
+            if (manualPinchTimer) {
+                window.clearInterval(manualPinchTimer);
+                manualPinchTimer = null;
+                sendManualClientGesture({ gesture: null, active: false, confidence: 0.99 });
+                setManualStatus("手动捏合结束", "#94a3b8");
+            }
+        };
+        pinchSlider.addEventListener("pointerup", endPinch);
+        pinchSlider.addEventListener("pointercancel", endPinch);
+        pinchSlider.addEventListener("change", endPinch);
+    }
+
     $("#toggleClientCamBtn")?.addEventListener("click", startCamera);
     $("#stopClientCamHudBtn")?.addEventListener("click", () => stopCamera(false));
     $("#headerClientCamBtn")?.addEventListener("click", () => {
         if (active) stopCamera(false);
         else startCamera();
     });
-    window.addEventListener("pagehide", () => stopCamera(true));
+    window.addEventListener("pagehide", () => {
+        stopManualHold(false);
+        stopCamera(true);
+    });
     syncCamButtons();
 
     window.SmartLampClientVision = {

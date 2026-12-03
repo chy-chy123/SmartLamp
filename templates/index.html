@@ -159,6 +159,18 @@
                         </div>
                     </div>
 
+                    <!-- 前端手势算法实时特征诊断 HUD（开启本机镜头时自动亮起） -->
+                    <div id="visionDiagBar" class="vision-diag-bar hidden">
+                        <span class="diag-chip" id="diagThumb">拇 --°</span>
+                        <span class="diag-chip" id="diagIndex">食 --°</span>
+                        <span class="diag-chip" id="diagMiddle">中 --°</span>
+                        <span class="diag-chip" id="diagRing">无 --°</span>
+                        <span class="diag-chip" id="diagPinky">小 --°</span>
+                        <span class="diag-chip" id="diagPinch">捏合 --</span>
+                        <span class="diag-chip" id="diagRoi">ROI --</span>
+                        <span class="diag-chip diag-result" id="diagClass">判定: 无</span>
+                    </div>
+
                     <!-- 5 大防误触手势图例（离线/演示时支持点击模拟） -->
                     <div class="gesture-grid" id="gestureGrid">
                         <div class="gesture-card" data-sim-gesture="open_palm" title="持续 0.45s 稳定触发">
@@ -187,6 +199,30 @@
                             <div class="gesture-hint">1.8s · 求救</div>
                         </div>
                     </div>
+
+                    <!-- 手动模拟与手势链路调试台（直走 /api/vision/client_gesture 真链路） -->
+                    <details id="manualSimPanel" class="manual-sim-panel">
+                        <summary class="manual-sim-summary">
+                            <span>🧪 手动模拟与前端手势链路调试台</span>
+                            <span id="manualSimStatus" class="hud-mono" style="color:#94a3b8">待机</span>
+                        </summary>
+                        <div class="manual-sim-body">
+                            <div class="manual-sim-tip">
+                                按住下方按钮可真实验证防误触时长（如握拳 1s 松手不误报、满 1.8s 必触发），拖动滑块可验证捏合连续调光；全程走 <code>/api/vision/client_gesture</code> 真接口。
+                            </div>
+                            <div class="hold-btn-grid">
+                                <button class="secondary-btn hold-sim-btn" data-hold-gesture="open_palm" type="button">按住 0.45s · 开灯</button>
+                                <button class="secondary-btn hold-sim-btn" data-hold-gesture="victory" type="button">按住 0.45s · 关灯</button>
+                                <button class="secondary-btn hold-sim-btn" data-hold-gesture="thumb_up" type="button">按住 0.50s · 切色温</button>
+                                <button class="danger-btn hold-sim-btn" data-hold-gesture="fist_sos" type="button">按住 1.80s · SOS</button>
+                            </div>
+                            <div class="manual-pinch-row">
+                                <span style="font-size:11px;color:#cbd5e1;white-space:nowrap">手动捏合调光</span>
+                                <input id="manualPinchSlider" class="range-input bright-track" type="range" min="5" max="100" value="60">
+                                <span id="manualPinchVal" class="hud-mono" style="min-width:34px;text-align:right">60%</span>
+                            </div>
+                        </div>
+                    </details>
 
                     <!-- BH1750 恒照度 PID 实时闭环折线图 -->
                     <div class="chart-card">
