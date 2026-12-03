@@ -120,10 +120,32 @@ document.getElementById('f').addEventListener('submit', async (e) => {
 """
 
 
+def load_bundled_default_server() -> str:
+    env_url = os.getenv("SMARTLAMP_DEFAULT_SERVER", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "default_server.json")
+    candidates.append(Path(__file__).resolve().parent / "default_server.json")
+    for path in candidates:
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                url = str(data.get("server_url", "")).strip().rstrip("/")
+                if url:
+                    return url
+            except (OSError, json.JSONDecodeError):
+                pass
+    return ""
+
+
 class ProxyState:
     def __init__(self, initial_url: str = "", initial_password: str = ""):
         saved = load_desktop_config()
-        self.server_url = (initial_url or saved.get("server_url") or "").strip().rstrip("/")
+        default_url = load_bundled_default_server()
+        self.server_url = (initial_url or saved.get("server_url") or default_url or "").strip().rstrip("/")
         self.access_password = initial_password if initial_password else (saved.get("access_password") or "")
         self.lock = threading.Lock()
 
