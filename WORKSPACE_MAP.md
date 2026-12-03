@@ -112,7 +112,7 @@ SmartLamp/
 | `backend/state.py` | 线程安全快照、多设备活动状态切换、遥测/日志环形历史、SSE 数据源 | **v2.5 已验收** | `backend`（Codex） |
 | `backend/api.py` | 冻结 HTTP 路由、输入校验、SSE 及无摄像头演示接口 | **v2.5 已验收** | `backend`（Codex） |
 | `deploy/ubuntu24/` | 阿里云 ECS Ubuntu 24.04 一键部署脚本 `install.sh`、`smartlamp.service`、`nginx-smartlamp.conf` 与 `DEPLOY_ALIYUN.md` | **v2.5 新增已验收** | `backend`（Codex） |
-| `desktop/` | Windows 桌面客户端 `smartlamp_hub.py`（`127.0.0.1` 安全代理桥解锁公网 IP 摄像头手势）、`build_exe.ps1` 与说明 | **v2.5 新增已验收** | 朱鸢兄 |
+| `desktop/` | Windows 桌面客户端 `smartlamp_hub.py`（`127.0.0.1` 安全代理桥解锁公网 IP 摄像头手势）、`build_exe.ps1` 与说明 | **v2.5 新增已验收** | `backend`（Codex） |
 
 ### 5. `firmware/` 下位机固件区
 
@@ -136,7 +136,7 @@ SmartLamp/
 | `hardware/openscad/smartlamp_v2_enclosure.scad`、`export_stl.ps1`、`stl/*.stl` | **v2.0 分件可 3D 打印参数化实体外壳模型**（默认 `146×116×40mm` 集成 PCB 紧凑版，可切换 `210×150×58mm` 散装版；拆分为底座下壳/免支撑顶盖/2020 铝臂加强法兰 3 个闭合 STL） | **v2.0 现行实体模型** | 朱鸢兄 / 队友 A |
 | `hardware/openscad/README.md` | OpenSCAD 分件参数说明、一键导出脚本与嘉立创树脂/尼龙 3D 打印工艺指南 | **v2.0 现行文档** | 朱鸢兄 |
 | `scripts/check_project.py` | 检查冻结文档/backend/前端 JS、编译 app/backend 并枚举串口 | **v2.5 已更新** | DSH / Codex |
-| `scripts/virtual_lamp_client.py` | **v2.5 虚拟实体台灯 TCP 客户端**：硬件未到货前主动拨号云端 `TCP:9000` 模拟 ESP32+STM32 全链路 `AUTH`/`CMD`/`ACK`/`TEL` 闭环 | **v2.5 新增** | 朱鸢兄 |
+| `scripts/virtual_lamp_client.py` | **v2.5 虚拟实体台灯 TCP 客户端**：硬件未到货前主动拨号云端 `TCP:9000` 模拟 ESP32+STM32 全链路 `AUTH`/`CMD`/`ACK`/`TEL` 闭环 | **v2.5 新增** | `backend`（Codex） |
 | `tests/test_protocol.py` | v2 CMD/ACK/ERR/TEL 帧与越界测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |

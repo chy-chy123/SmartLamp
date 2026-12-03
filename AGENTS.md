@@ -9,12 +9,12 @@
 
 | 角色 | 职责定位 | Git 工作分支 | 专属可写领地 | 禁区（严禁修改） |
 | :--- | :--- | :--- | :--- | :--- |
-| **朱鸢兄 (Antigravity)** | 技术总监 + 前端主程 + 验收把关官 | `frontend` / `main` | 顶层架构文档、`templates/`、`static/`、全库 Code Review 与终审合流 | - |
-| **Codex (GPT)** | 后端 / 嵌入式主力 | `backend` | `app.py`、`backend/`、`firmware/stm32f407_hal/`、`firmware/esp32*/`、`tests/` | **严禁改动 `templates/`、`static/` 前端文件**；严禁私自改接口字段 |
+| **朱鸢兄 (Antigravity)** | 技术总监 + 前端主程 + 验收把关官 | `frontend` / `main` | 顶层架构文档、`templates/`、`static/`、`hardware/3d_viewer/` 等全部前端资产、全库 Code Review 与终审合流 | 日常开发与修 Bug 仅直接改前端；保留全局权限仅用于合流与终审验收，后端/固件/部署类开发与修 Bug 须派发工单交由 Codex 执行 |
+| **Codex (GPT)** | 后端 / 嵌入式 / 部署主力 | `backend` | `app.py`、`wsgi.py`、`backend/`、`deploy/`、`desktop/`、`scripts/virtual_lamp_client.py`、`firmware/stm32f407_hal/`、`firmware/esp32*/`、`tests/` 及所有新增后端侧模块 | **严禁改动 `templates/`、`static/`、`hardware/3d_viewer/` 前端文件**；严禁私自改接口字段 |
 | **AWS Quick** *(阶段性小弟)* | 初版前后端脚手架 + 后续工程/文档杂活 | `assistant` | 初期按保姆级工单快速产出前后端初版并交接给 `backend` / `frontend`；交接后专注环境配置、`scripts/`、文档与采购杂活 | 交接后严禁擅自覆盖 `frontend` / `backend` 主线成果 |
 | **DSH / WorkBuddy** *(常驻小弟)* | 轻量工程任务 / 文档采购运维杂活 | `assistant` | `tests/__init__.py`、`.gitignore`、`scripts/`、`.venv` 及指定非代码文档 | 严禁重构核心业务逻辑与前端代码 |
 
-> **多 Agent 协同流水线**：`assistant`（AWS Quick 先跑出初版前后端）→ 分流交接至 `backend`（Codex 深化后端与嵌入式）与 `frontend`（朱鸢兄精修视觉与交互），同时 `assistant` 转做杂活 → 双方完工后由朱鸢兄统一合流回 `main` 做全链路实证验收。
+> **司令部多 Agent 协同闭环**：前期由 `assistant`（小弟）按工单打好地基与脚手架 → 地基稳固后升级至**双大哥分线并行主攻**：凡新增或存量的前端任务/Bug 归 **朱鸢兄**（`frontend`），凡新增或存量的后端/部署/桌面代理/固件任务/Bug 一律扔给 **Codex**（`backend`），小弟退回专攻外围杂活 → 双大哥完工后统一由 **朱鸢兄** 收口合流回 `main` 做全链路实证验收；验收若再查出缺陷，仍按前后端领地回派对应大哥整改，直至全绿闭环。
 > 人类负责人：**赤鸢兄**（一切高风险操作、跨工作区修改与最终方向拍板的最高决策者）。
 
 ---
