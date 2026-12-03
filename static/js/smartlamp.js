@@ -309,16 +309,26 @@
 
         const feed = $("#videoFeed");
         const fallback = $("#visionFallback");
-        if (feed && fallback && !window.__SMARTLAMP_CLIENT_CAM__ && vision.camera_ready !== lastCameraReady) {
-            lastCameraReady = vision.camera_ready;
-            if (vision.camera_ready) {
-                feed.src = `/video_feed?t=${Date.now()}`;
-                feed.classList.remove("hidden");
-                fallback.classList.add("hidden");
-            } else {
-                feed.removeAttribute("src");
-                feed.classList.add("hidden");
-                fallback.classList.remove("hidden");
+        const isCloudServer = Boolean(latestState && latestState.server_mode === "cloud");
+        if (feed && fallback && !window.__SMARTLAMP_CLIENT_CAM__) {
+            if (isCloudServer) {
+                if (lastCameraReady !== false) {
+                    lastCameraReady = false;
+                    feed.removeAttribute("src");
+                    feed.classList.add("hidden");
+                    fallback.classList.remove("hidden");
+                }
+            } else if (vision.camera_ready !== lastCameraReady) {
+                lastCameraReady = vision.camera_ready;
+                if (vision.camera_ready) {
+                    feed.src = `/video_feed?t=${Date.now()}`;
+                    feed.classList.remove("hidden");
+                    fallback.classList.add("hidden");
+                } else {
+                    feed.removeAttribute("src");
+                    feed.classList.add("hidden");
+                    fallback.classList.remove("hidden");
+                }
             }
         }
     }
@@ -1153,6 +1163,17 @@
     async function initialize() {
         bindControls();
         updateControlLabels();
+        const feedEl = $("#videoFeed");
+        if (feedEl) {
+            feedEl.addEventListener("error", () => {
+                feedEl.removeAttribute("src");
+                feedEl.classList.add("hidden");
+                if (!window.__SMARTLAMP_CLIENT_CAM__) {
+                    $("#visionFallback")?.classList.remove("hidden");
+                }
+                lastCameraReady = false;
+            });
+        }
         window.addEventListener("pagehide", closeStream);
         window.SmartLampUI = {
             render,

@@ -105,7 +105,10 @@
                         <div class="panel-title">边缘视觉手势引擎</div>
                         <div class="panel-subtitle">多帧防误触状态机 · 捏合连续调光 · 长持 1.8s 隐蔽求救</div>
                     </div>
-                    <span id="visionFpsBadge" class="hud-mono">FPS --</span>
+                    <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+                        <button id="headerClientCamBtn" class="secondary-btn cam-toggle-pill" type="button" title="直接调用本机电脑摄像头进行 21 点手势识别">开启本机镜头</button>
+                        <span id="visionFpsBadge" class="hud-mono">FPS --</span>
+                    </div>
                 </div>
 
                 <div class="panel-body">

@@ -254,6 +254,15 @@
         return canvas.toDataURL("image/jpeg", 0.85);
     }
 
+    function syncCamButtons() {
+        const hdr = $("#headerClientCamBtn");
+        if (hdr) {
+            hdr.classList.toggle("active", active);
+            hdr.textContent = active ? "关闭本机镜头" : "开启本机镜头";
+        }
+        $("#stopClientCamHudBtn")?.classList.toggle("hidden", !active);
+    }
+
     async function startCamera() {
         if (active) return;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -282,7 +291,7 @@
         fallback?.classList.add("hidden");
         video.classList.remove("hidden");
         overlay?.classList.remove("hidden");
-        $("#stopClientCamHudBtn")?.classList.remove("hidden");
+        syncCamButtons();
 
         api().toast("本机摄像头已启动，正在加载 21 点手势识别引擎...");
         const loaded = await ensureMediaPipe();
@@ -296,7 +305,7 @@
         frameLoop();
     }
 
-    async function stopCamera() {
+    async function stopCamera(isUnloading = false) {
         if (!active) return;
         active = false;
         window.__SMARTLAMP_CLIENT_CAM__ = false;
@@ -314,22 +323,39 @@
         }
         overlay?.classList.add("hidden");
         $("#visionFallback")?.classList.remove("hidden");
-        $("#stopClientCamHudBtn")?.classList.add("hidden");
+        syncCamButtons();
+
+        const resetPayload = {
+            gesture: null,
+            active: false,
+            camera_ready: false,
+            fps: 0,
+            confidence: 0
+        };
+        if (isUnloading && navigator.sendBeacon) {
+            try {
+                navigator.sendBeacon(
+                    "/api/vision/client_gesture",
+                    new Blob([JSON.stringify(resetPayload)], { type: "application/json" })
+                );
+            } catch (_) {}
+            return;
+        }
         try {
-            await api().post("/api/vision/client_gesture", {
-                gesture: null,
-                active: false,
-                camera_ready: false,
-                fps: 0,
-                confidence: 0
-            });
+            const res = await api().post("/api/vision/client_gesture", resetPayload);
+            if (res.state) api().render(res.state);
         } catch (_) {}
         api().toast("已关闭本机摄像头");
     }
 
     $("#toggleClientCamBtn")?.addEventListener("click", startCamera);
-    $("#stopClientCamHudBtn")?.addEventListener("click", stopCamera);
-    window.addEventListener("pagehide", stopCamera);
+    $("#stopClientCamHudBtn")?.addEventListener("click", () => stopCamera(false));
+    $("#headerClientCamBtn")?.addEventListener("click", () => {
+        if (active) stopCamera(false);
+        else startCamera();
+    });
+    window.addEventListener("pagehide", () => stopCamera(true));
+    syncCamButtons();
 
     window.SmartLampClientVision = {
         isActive: () => active,
