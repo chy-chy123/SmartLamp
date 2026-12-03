@@ -6,6 +6,9 @@ import time
 from flask import Response, jsonify, render_template, request, stream_with_context
 
 
+from .cloud_api import decode_snapshot, register_cloud_routes
+
+
 LAMP_FIELDS = {"power", "brightness", "cct", "mode", "target_lux"}
 LAMP_MODES = {"MANUAL", "AUTO", "FOCUS", "NIGHT"}
 
@@ -31,6 +34,7 @@ def register_routes(flask_app, services: dict) -> None:
     security = services["security"]
     simulator = services["simulator"]
     camera = services["camera"]
+    register_cloud_routes(flask_app, services, _json_object)
 
     @flask_app.errorhandler(ValueError)
     def bad_request(error):
@@ -176,8 +180,10 @@ def register_routes(flask_app, services: dict) -> None:
 
     @flask_app.post("/api/snapshot")
     def api_snapshot():
-        _json_object()
-        return jsonify({"ok": True, "url": services["save_snapshot"]()})
+        payload = _json_object()
+        if "image_base64" not in payload:
+            return jsonify(ok=True, url=services["save_snapshot"]())
+        return jsonify(ok=True, url=services["save_snapshot"](decode_snapshot(payload["image_base64"])))
 
     @flask_app.get("/api/snapshots")
     def api_snapshots():

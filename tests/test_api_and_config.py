@@ -33,7 +33,7 @@ class ApiAndConfigTests(unittest.TestCase):
         self.config_patcher.start()
         self.security_patcher.start()
         self.device_patcher.start()
-        self.flask_app = app_module.create_app(enable_camera=False)
+        self.flask_app = app_module.create_app(enable_camera=False, devices_path=root / 'devices.json')
         self.flask_app.config.update(TESTING=True)
         self.client = self.flask_app.test_client()
 
@@ -49,7 +49,7 @@ class ApiAndConfigTests(unittest.TestCase):
         state = response.json
         self.assertEqual(
             set(state),
-            {"ok", "timestamp", "lamp", "vision", "security", "links", "telemetry_history", "optional_gps", "logs"},
+            {"ok", "timestamp", "lamp", "vision", "security", "links", "telemetry_history", "optional_gps", "logs", "active_device_id", "devices", "server_mode", "auth_required"},
         )
         self.assertEqual(
             set(state["lamp"]),
@@ -65,7 +65,7 @@ class ApiAndConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             set(state["links"]),
-            {"active_transport", "serial_port", "serial_connected", "esp32_url", "esp32_connected", "mcu_last_ack", "mcu_last_telemetry_at", "demo_mode"},
+            {"active_transport", "serial_port", "serial_connected", "esp32_url", "esp32_connected", "mcu_last_ack", "mcu_last_telemetry_at", "demo_mode", "cloud_gateway_enabled", "cloud_tcp_port", "cloud_connected_devices"},
         )
         self.assertEqual(set(state["optional_gps"]), {"enabled", "status", "last_location"})
 

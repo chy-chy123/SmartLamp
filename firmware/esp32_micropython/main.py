@@ -1,4 +1,4 @@
-"""SmartLamp LAN gateway: bounded, byte-preserving TCP/UART transport."""
+"""SmartLamp LAN/cloud gateway: bounded, byte-preserving TCP/UART transport."""
 import errno
 import socket
 import time
@@ -8,6 +8,10 @@ import network
 from machine import UART
 
 TCP_PORT = getattr(config, "TCP_PORT", 9000)
+CLOUD_HOST = getattr(config, "CLOUD_HOST", "")
+CLOUD_PORT = getattr(config, "CLOUD_PORT", 9000)
+DEVICE_ID = getattr(config, "DEVICE_ID", "lamp-main")
+DEVICE_TOKEN = getattr(config, "DEVICE_TOKEN", "")
 MAX_LINE = 180
 RECONNECT_MS = 5000
 RETRY_IO = (errno.EAGAIN, getattr(errno, "EWOULDBLOCK", errno.EAGAIN))
@@ -45,6 +49,37 @@ def close_socket(sock):
             print("Socket close error:", exc)
 
 
+def dial_cloud():
+    family, kind, proto, _, address = socket.getaddrinfo(CLOUD_HOST, CLOUD_PORT, 0, socket.SOCK_STREAM)[0]
+    sock = socket.socket(family, kind, proto)
+    try:
+        sock.settimeout(3)
+        sock.connect(address)
+        sock.sendall(("AUTH:%s:%s\n" % (DEVICE_ID, DEVICE_TOKEN)).encode())
+        expected = ("AUTH_OK:%s\n" % DEVICE_ID).encode()
+        deadline = time.ticks_add(time.ticks_ms(), 3000)
+        line = bytearray()
+        while len(line) < MAX_LINE:
+            remaining = time.ticks_diff(deadline, time.ticks_ms())
+            if remaining <= 0:
+                raise OSError("Cloud authentication timed out")
+            sock.settimeout(remaining / 1000)
+            data = sock.recv(1)
+            if not data:
+                break
+            line.extend(data)
+            if data == b"\n":
+                break
+        if line != expected:
+            raise OSError("Cloud authentication rejected")
+        sock.setblocking(False)
+        print("Cloud gateway authenticated:", DEVICE_ID)
+        return sock
+    except OSError:
+        close_socket(sock)
+        raise
+
+
 def serve():
     uart = UART(config.F407_UART_ID, baudrate=115200, tx=config.F407_UART_TX,
                 rx=config.F407_UART_RX, timeout=0)
@@ -53,6 +88,7 @@ def serve():
     server = client = None
     to_uart, to_pc = Lines(), Lines()
     last_connect = time.ticks_add(time.ticks_ms(), -RECONNECT_MS)
+    last_dial = last_connect
     while True:
         try:
             now = time.ticks_ms()
@@ -63,6 +99,12 @@ def serve():
                 if time.ticks_diff(now, last_connect) >= RECONNECT_MS:
                     last_connect = now
                     wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
+            elif CLOUD_HOST:
+                if client is None and time.ticks_diff(now, last_dial) >= RECONNECT_MS:
+                    last_dial = now
+                    client = dial_cloud()
+                    to_uart = Lines()
+                    to_pc = Lines()
             else:
                 if server is None:
                     candidate = socket.socket()
@@ -107,7 +149,7 @@ def serve():
                     if client is not None:
                         # MicroPython sendall is only defined for blocking sockets.
                         # Bound the timeout; drop a slow client rather than buffering stale ACKs.
-                        client.settimeout(0.02)
+                        client.settimeout(0.50 if CLOUD_HOST else 0.02)
                         client.sendall(line)
                         client.setblocking(False)
         except OSError as exc:

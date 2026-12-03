@@ -29,6 +29,11 @@ class SmartLampHub:
         self._logs = deque(maxlen=120)
         self._telemetry_history = deque(maxlen=60)
         self.device_link = None
+        self.registry = self.cloud_gateway = None
+        self.active_device_id = "lamp-main"
+        self.server_mode = "local"
+        self.auth_required = False
+        self._local_telemetry = None
         self.camera_worker = None
         self.security = None
         self._frame_jpeg: bytes | None = None
@@ -80,6 +85,9 @@ class SmartLampHub:
                 "mcu_last_ack": None,
                 "mcu_last_telemetry_at": None,
                 "demo_mode": True,
+                "cloud_gateway_enabled": False,
+                "cloud_tcp_port": None,
+                "cloud_connected_devices": [],
             },
             "telemetry_history": [],
             "optional_gps": {
@@ -90,7 +98,8 @@ class SmartLampHub:
             "logs": [],
         }
         self.add_log("系统就绪，当前硬件状态待检测", "INFO")
-        self.apply_telemetry(parse_telemetry_line(self.simulator.telemetry_line()))
+        self._initial_telemetry = parse_telemetry_line(self.simulator.telemetry_line())
+        self.apply_telemetry(self._initial_telemetry)
 
     def attach_device_link(self, device_link) -> None:
         self.device_link = device_link
@@ -102,6 +111,8 @@ class SmartLampHub:
         self.security = security
 
     def start(self) -> None:
+        if self.cloud_gateway:
+            self.cloud_gateway.start()
         if not self._simulation_thread or not self._simulation_thread.is_alive():
             self._stop.clear()
             self._simulation_thread = threading.Thread(
@@ -117,6 +128,8 @@ class SmartLampHub:
 
     def close(self) -> None:
         self._stop.set()
+        if self.cloud_gateway:
+            self.cloud_gateway.close()
         if self._simulation_thread and self._simulation_thread.is_alive():
             self._simulation_thread.join(timeout=1.0)
         if self.camera_worker:
@@ -124,16 +137,73 @@ class SmartLampHub:
         if self.device_link:
             self.device_link.close()
 
-    def get_snapshot(self) -> dict:
-        if self.device_link:
-            links = self.device_link.snapshot()
-        else:
-            links = None
-        if links is None or links["demo_mode"]:
-            self.simulator.tick(self._monotonic())
-            telemetry = parse_telemetry_line(self.simulator.telemetry_line())
-            self.apply_telemetry(telemetry, append_history=False)
+    def select_device(self, device_id):
         with self._lock:
+            if device_id not in {row["id"] for row in self.registry.list_public(None, {})}:
+                raise KeyError(device_id)
+            if self.active_device_id != device_id:
+                self.active_device_id = device_id
+                self._telemetry_history.clear()
+                self._state["telemetry_history"] = []
+                self._last_history_tick = None
+
+    def delete_device(self, device_id):
+        with self._lock:
+            self.registry.delete_device(device_id)
+            if self.active_device_id == device_id:
+                self.select_device(self.registry.list_public(None, {})[0]["id"])
+
+    def apply_local_telemetry(self, telemetry):
+        with self._lock:
+            self._local_telemetry = telemetry
+            if not self.cloud_gateway or not self.cloud_gateway.is_online(self.active_device_id):
+                self.apply_telemetry(telemetry)
+
+    def apply_cloud_telemetry(self, device_id, telemetry):
+        with self._lock:
+            if self.active_device_id == device_id:
+                self.apply_telemetry(telemetry)
+
+    @staticmethod
+    def _lamp_from_telemetry(telemetry):
+        return {key: telemetry[source] for key, source in (
+            ("power", "power"), ("brightness", "brightness"), ("cct", "cct"), ("mode", "mode"),
+            ("target_lux", "target_lux"), ("current_lux", "lux"), ("presence", "presence"),
+            ("alarm_active", "alarm"))}
+
+    def _devices(self, active, links):
+        if not self.registry:
+            return []
+        rows = self.registry.list_public(active, {})
+        for row in rows:
+            runtime = self.cloud_gateway.device_runtime(row["id"]) if self.cloud_gateway else {}
+            online = runtime.get("online", False)
+            telemetry = runtime.get("telemetry")
+            row.update(online=online, transport="cloud" if online else "demo",
+                       last_seen_at=runtime.get("last_seen_at"),
+                       lamp=self._lamp_from_telemetry(telemetry) if telemetry else None)
+            if row["is_active"]:
+                transport = links["active_transport"]
+                row.update(online=transport != "demo", transport=transport, lamp=dict(self._state["lamp"]))
+                if transport in ("esp32", "serial"):
+                    row["last_seen_at"] = links["mcu_last_telemetry_at"]
+        return rows
+
+    def get_snapshot(self) -> dict:
+        with self._lock:
+            active = self.active_device_id
+            links = self.device_link.snapshot() if self.device_link else self._state["links"]
+            if links["demo_mode"]:
+                self.simulator.tick(self._monotonic())
+                telemetry = parse_telemetry_line(self.simulator.telemetry_line())
+            elif links["active_transport"] == "cloud":
+                telemetry = (self.cloud_gateway.device_runtime(active).get("telemetry")
+                             or self._initial_telemetry)
+            else:
+                telemetry = self._local_telemetry or self._initial_telemetry
+            self.apply_telemetry(telemetry, append_history=False)
+            self._state.update(active_device_id=active, devices=self._devices(active, links),
+                               server_mode=self.server_mode, auth_required=self.auth_required)
             self._state["timestamp"] = self.clock()
             if links is not None:
                 self._state["links"] = links

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import os
 from collections import deque
 from dataclasses import dataclass, field
 import re
@@ -51,7 +53,12 @@ class DeviceLink:
                  on_telemetry: Callable[[dict], None] | None = None,
                  on_ack: Callable[[str], None] | None = None,
                  logger: Callable[[str, str], None] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, *, ack_timeout=None,
+                 cloud_gateway=None, active_device_id="lamp-main"):
+        self.ack_timeout = float(os.getenv("SMARTLAMP_ACK_TIMEOUT", ACK_TIMEOUT) if ack_timeout is None else ack_timeout)
+        if not math.isfinite(self.ack_timeout) or self.ack_timeout <= 0:
+            raise ValueError("ACK timeout must be positive and finite")
+        self.cloud_gateway, self.active_device_id = cloud_gateway, active_device_id
         self.esp32_url = esp32_url
         self._endpoint = parse_esp32_endpoint(esp32_url)
         self.requested_serial_port = serial_port
@@ -136,12 +143,13 @@ class DeviceLink:
         with self._condition:
             if self._stop.is_set():
                 return
+            device_id = self._active_id() if self.cloud_gateway else None
             if coalesce_key is not None:
-                for i, (key, _) in enumerate(self._queue):
-                    if key == coalesce_key:
-                        self._queue[i] = (coalesce_key, frame)
+                for i, (key, _, queued_id) in enumerate(self._queue):
+                    if key == coalesce_key and queued_id == device_id:
+                        self._queue[i] = (coalesce_key, frame, device_id)
                         return
-            self._queue.append((coalesce_key, frame))
+            self._queue.append((coalesce_key, frame, device_id))
             self._condition.notify()
 
     def _command_loop(self):
@@ -150,8 +158,11 @@ class DeviceLink:
                 self._condition.wait_for(lambda: self._queue or self._stop.is_set())
                 if self._stop.is_set():
                     return
-                _, frame = self._queue.popleft()
-            self.send_command(frame)
+                _, frame, device_id = self._queue.popleft()
+            if device_id is None:
+                self.send_command(frame)
+            else:
+                self._send_for_device(frame, device_id)
 
     def _connection(self, transport):
         attr = "_tcp" if transport == "esp32" else "_serial"
@@ -175,13 +186,13 @@ class DeviceLink:
                     return current
             try:
                 if transport == "esp32":
-                    connection = socket.create_connection(endpoint, timeout=ACK_TIMEOUT)
+                    connection = socket.create_connection(endpoint, timeout=self.ack_timeout)
                     connection.settimeout(0.1)
                 else:
                     port = select_serial_port(requested=requested)
                     if port is None:
                         return None
-                    connection = serial.Serial(port, 115200, timeout=0.05, write_timeout=ACK_TIMEOUT)
+                    connection = serial.Serial(port, 115200, timeout=0.05, write_timeout=self.ack_timeout)
             except OSError as exc:
                 with self._lock:
                     if transport == "esp32" and endpoint == self._endpoint and not self._stop.is_set():
@@ -258,7 +269,7 @@ class DeviceLink:
                 except OSError as exc:
                     self._disconnect(transport, connection, type(exc).__name__)
                     return "disconnected"
-                if pending.event.wait(ACK_TIMEOUT):
+                if pending.event.wait(self.ack_timeout):
                     return pending.result
                 self._log(f"{transport} ACK timeout: seq={seq}, attempt={attempt + 1}", "WARN")
             self._disconnect(transport, connection, "ACK timeout")
@@ -267,8 +278,17 @@ class DeviceLink:
             with self._lock:
                 del self.pending_acks[seq]
 
+    def _active_id(self):
+        return self.active_device_id() if callable(self.active_device_id) else self.active_device_id
+
     def send_command(self, frame):
+        return self._send_for_device(frame, self._active_id())
+
+    def _send_for_device(self, frame, device_id):
         seq, expected = self._frame_info(frame)
+        gateway = self.cloud_gateway
+        if gateway and gateway.is_online(device_id):
+            return gateway.send_command(device_id, frame)
         for transport in ("esp32", "serial"):
             connection = self._connection(transport)
             if connection is not None:
@@ -361,17 +381,25 @@ class DeviceLink:
             if ack["type"] == "ERR":
                 self._log("MCU rejected command: " + ack["code"], "WARN")
 
-    def snapshot(self):
+    def snapshot(self, device_id=None):
+        gateway = self.cloud_gateway
+        ids = gateway.connected_device_ids() if gateway else []
+        device_id = self._active_id() if device_id is None else device_id
+        runtime = gateway.device_runtime(device_id) if gateway else {}
+        cloud = runtime.get("online", False)
         with self._lock:
-            active = "esp32" if self._esp32_connected else "serial" if self._serial_ready else "demo"
+            active = "cloud" if cloud else "esp32" if self._esp32_connected else "serial" if self._serial_ready else "demo"
             return {
                 "active_transport": active,
                 "serial_port": self._serial_port or self.requested_serial_port,
                 "serial_connected": self._serial is not None,
                 "esp32_url": self.esp32_url,
-                "esp32_connected": self._esp32_connected,
-                "mcu_last_ack": self._mcu_last_ack,
-                "mcu_last_telemetry_at": self._mcu_last_telemetry_at,
+                "esp32_connected": cloud or self._esp32_connected,
+                "mcu_last_ack": runtime.get("last_ack") if cloud else self._mcu_last_ack,
+                "mcu_last_telemetry_at": runtime.get("telemetry_at") if cloud else self._mcu_last_telemetry_at,
+                "cloud_gateway_enabled": gateway is not None,
+                "cloud_tcp_port": gateway.bound_port if gateway else None,
+                "cloud_connected_devices": ids,
                 "demo_mode": active == "demo",
             }
 

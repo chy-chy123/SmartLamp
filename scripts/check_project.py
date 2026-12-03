@@ -19,6 +19,18 @@ def check_required_files():
     """Verify the frozen v2.0 contracts and runnable PC application files."""
     required = [
         "requirements.txt",
+        "requirements-server.txt",
+        "wsgi.py",
+        "backend/cloud_api.py",
+        "backend/cloud_gateway.py",
+        "backend/device_registry.py",
+        "firmware/esp32_micropython/main.py",
+        "firmware/esp32_micropython/config.example.py",
+        "tests/test_cloud_hub.py",
+        "deploy/ubuntu24/install.sh",
+        "deploy/ubuntu24/smartlamp.service",
+        "deploy/ubuntu24/nginx-smartlamp.conf",
+        "deploy/ubuntu24/DEPLOY_ALIYUN.md",
         "docs/V2_系统架构与协议冻结.md",
         "docs/V2_硬件架构与完整BOM清单.md",
         "app.py",
@@ -54,7 +66,9 @@ def show_serial_status():
 def main():
     """Run lightweight project checks from one command."""
     check_required_files()
-    check_python_syntax(ROOT / "app.py")
+    for name in ("app.py", "wsgi.py", "firmware/esp32_micropython/main.py",
+                 "firmware/esp32_micropython/config.example.py", "tests/test_cloud_hub.py"):
+        check_python_syntax(ROOT / name)
     for path in sorted((ROOT / "backend").glob("*.py")):
         check_python_syntax(path)
     show_serial_status()

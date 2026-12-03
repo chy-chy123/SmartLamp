@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+import secrets
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
@@ -14,6 +17,8 @@ import numpy as np
 from flask import Flask
 
 from backend.api import register_routes
+from backend.cloud_gateway import CloudDeviceGateway
+from backend.device_registry import DeviceRegistry
 from backend.config_store import ConfigStore
 from backend.device_link import DeviceLink
 from backend.gesture_engine import CameraVisionWorker, GestureStateMachine, GESTURES
@@ -23,18 +28,38 @@ from backend.security import SecurityManager
 from backend.state import SmartLampHub
 
 
-def create_app(enable_camera=None):
+def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
     flask_app = Flask(__name__)
     store = ConfigStore()
     config = store.load()
     simulator = PidSimulator()
     hub = SmartLampHub(store, simulator)
+    password = os.getenv("SMARTLAMP_ACCESS_PASSWORD", "")
+    flask_app.config.update(SECRET_KEY=os.getenv("SMARTLAMP_SECRET_KEY") or secrets.token_hex(32),
+                            SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+    hub.auth_required = bool(password)
+    hub.registry = DeviceRegistry(devices_path)
+    ids = [row["id"] for row in hub.registry.list_public(None, {})]
+    if "lamp-main" not in ids:
+        hub.active_device_id = ids[0]
+    if cloud_tcp_port is None:
+        env_port = int(os.getenv("SMARTLAMP_CLOUD_TCP_PORT") or 0)
+        cloud_tcp_port = env_port if env_port > 0 else None
+    if cloud_tcp_port is not None:
+        if type(cloud_tcp_port) is not int or not 0 <= cloud_tcp_port <= 65535:
+            raise ValueError("Invalid cloud TCP port")
+        hub.cloud_gateway = CloudDeviceGateway(
+            hub.registry, port=cloud_tcp_port, ack_timeout=float(os.getenv("SMARTLAMP_ACK_TIMEOUT") or 1.5),
+            on_telemetry=hub.apply_cloud_telemetry,
+        )
     builder = CommandBuilder()
     security = SecurityManager(store, logger=hub.add_log)
     device = DeviceLink(
         config["esp32_url"],
         config["serial_port"],
-        on_telemetry=hub.apply_telemetry,
+        on_telemetry=hub.apply_local_telemetry,
+        cloud_gateway=hub.cloud_gateway,
+        active_device_id=lambda: hub.active_device_id,
         on_ack=lambda ack: hub.update_links(mcu_last_ack=ack),
         logger=hub.add_log,
     )
@@ -46,6 +71,7 @@ def create_app(enable_camera=None):
         "security": security,
         "device": device,
         "camera": None,
+        "password": password,
     }
     hub.attach_device_link(device)
     hub.attach_security(security)
@@ -73,10 +99,12 @@ def create_app(enable_camera=None):
             if field in updates:
                 send(commands[field](updates[field]))
 
-    def save_snapshot() -> str:
+    def save_snapshot(uploaded_image=None) -> str:
         camera = services["camera"]
         jpeg = camera.frame_jpeg() if camera and camera.camera_ready else None
-        if jpeg is None:
+        if uploaded_image is not None:
+            image = uploaded_image
+        elif jpeg is None:
             image = np.zeros((480, 640, 3), dtype=np.uint8)
             cv2.rectangle(image, (0, 0), (639, 479), (37, 42, 52), 2)
             cv2.putText(image, "SmartLamp DEMO SNAPSHOT", (36, 210), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (235, 235, 235), 2)
@@ -170,6 +198,7 @@ def create_app(enable_camera=None):
             trigger_alarm("布防模式下检测到持续运动", async_notify=True)
 
     camera_enabled = os.getenv("SMARTLAMP_DISABLE_CAMERA") != "1" and (enable_camera is None or bool(enable_camera))
+    hub.server_mode = "cloud" if hub.cloud_gateway or not camera_enabled else "local"
     if camera_enabled:
         camera = CameraVisionWorker(
             on_update=camera_update,
@@ -183,16 +212,17 @@ def create_app(enable_camera=None):
 
     demo_gestures = GestureStateMachine(dropout_tolerance_seconds=0)
 
-    def handle_simulated_gesture(payload: dict) -> dict:
+    def handle_simulated_gesture(payload: dict, machine=demo_gestures, *, now=None) -> dict:
         gesture = payload.get("gesture")
         active = payload.get("active")
-        if gesture not in GESTURES or not isinstance(active, bool):
+        if (not isinstance(active, bool) or
+                ((not isinstance(gesture, str) or gesture not in GESTURES) and not (gesture is None and not active))):
             raise ValueError("gesture event requires a valid gesture and boolean active")
         brightness = payload.get("brightness")
         if gesture == "pinch_dim" and active:
             if isinstance(brightness, bool) or not isinstance(brightness, int) or not 5 <= brightness <= 100:
                 raise ValueError("brightness must be an integer from 5 to 100")
-        update = demo_gestures.update(gesture if active else None, brightness=brightness)
+        update = machine.update(gesture if active else None, brightness=brightness, now=now)
         hub.update_vision(detected_gesture=update.gesture, gesture_progress=update.progress)
         gesture_mode_active = hub.get_snapshot()["vision"]["interaction_mode"] == "gesture"
         action_label = None
@@ -219,6 +249,24 @@ def create_app(enable_camera=None):
             "ignored_by_mode": ignored_by_mode,
         }
 
+    client_lock = threading.Lock()
+    client_gestures = GestureStateMachine()
+
+    last_client_frame = None
+    client_context = None
+
+    def handle_client_gesture(payload):
+        nonlocal client_gestures, last_client_frame, client_context
+        with client_lock:
+            now = time.monotonic()
+            context = (hub.active_device_id, store.load()["interaction_mode"])
+            if last_client_frame is None or now - last_client_frame > 0.30 or context != client_context:
+                client_gestures = GestureStateMachine()
+            result = handle_simulated_gesture(payload, client_gestures, now=now)
+            last_client_frame, client_context = now, context
+            return result
+
+    services["handle_client_gesture"] = handle_client_gesture
     services["send_lamp_updates"] = send_lamp_updates
     services["save_snapshot"] = save_snapshot
     services["trigger_alarm"] = trigger_alarm
@@ -233,7 +281,7 @@ app = create_app()
 
 def main():
     app.extensions["smartlamp"]["hub"].start()
-    app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False, threaded=True)
+    app.run(host=os.getenv("SMARTLAMP_HOST", "127.0.0.1"), port=int(os.getenv("SMARTLAMP_PORT", "5000")), debug=False, use_reloader=False, threaded=True)
 
 
 if __name__ == "__main__":
