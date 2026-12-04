@@ -65,7 +65,7 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `docs/V2_硬件架构与完整BOM清单.md` | v2.0 零基础完整硬件架构、双色温+BH1750+雷达+编码器+OLED 采购 BOM、STM32F407 引脚冻结总表与电源红线 | **v2.0 唯一硬件基准** | 朱鸢兄 |
 | `docs/V2_终极采购清单与可行性验算.md` | 含 2020 铝型材灯架+30mm 铝灯槽 COB 无颗粒光源、全链路电学/电流/发热/防翻倒数学验算、精准开票下单关键词与零烧板 4 步上电 SOP | **v2.0 实操采购圣经** | 朱鸢兄 |
-| `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层集成转接底板 PCB 物理孔位冻结、分区布局、嘉立创封装库与 16 组完整电气网络表（供队友 A 画板打样） | **v2.0 进阶 PCB 规范** | 朱鸢兄 / 队友 A |
+| `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 嘉立创 EDA 专业版 130×100mm 全直插转接底板保姆级全流程手册（含热身教程、AD22 快捷键对照、5 分区原理图→转 PCB→精确坐标/布局/规则/布线/铺铜/DRC/下单实操与 18 组冻结网络表） | **v2.0 全流程实操版** | 朱鸢兄 / 队友 A |
 | `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` TCP:9000 原样透传与串口统一帧协议、先 Gamma 后色温分配公式、`FOCUS`/`NIGHT`/雷达联动规则、防误触手势状态机与 Web REST/SSE 契约 | **v2.0 唯一协议基准（已同步 Opus 评审修订）** | 朱鸢兄 |
 | `docs/V2.5_云端多设备与G_HUB架构冻结.md` | v2.5 云端反向 TCP 认证握手（`AUTH:`）、多设备注册表、G HUB 设备中心 API、客户端摄像头手势上报、访问密码鉴权与阿里云 Ubuntu 24.04 部署契约 | **v2.5 云端与 G HUB 冻结契约** | 朱鸢兄 |
 | `docs/WORKORDER_V25_CLOUD_BACKEND.md` | 派发给 Codex CLI 的 v2.5 云端后端、ESP32 双模拨号网关与阿里云部署套件保姆级工单 | **已实证验收合流** | 朱鸢兄 / Codex |
@@ -148,9 +148,10 @@ SmartLamp/
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_pcb_guide_upgrade_20261204.zip` | 2026-12-04 升级嘉立创 EDA 专业版 PCB 全流程实操规格书前 `docs/` 完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
+| `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_opus_review_rework_20261201.zip` | 2026-12-01 Opus 深度评审收口返工前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_post_wave4_rework_20261201.zip` | 2026-12-01 第四棒后深度复核 8 处返工精修与文档同步前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_wave4_merge_20261201.zip` | 2026-12-01 第四棒主线合流前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
