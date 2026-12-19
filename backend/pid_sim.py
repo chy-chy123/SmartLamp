@@ -20,21 +20,40 @@ class PidSimulator:
         self.current_lux = self._measure_lux()
         self.mode = "AUTO"
         self.presence = True
+        self._absent_since = None
+        self._auto_off = False
         self.alarm = False
         self.armed = False
         self._previous_error = 0.0
         self._previous_previous_error = 0.0
-        self._next_tick = self.clock() + PERIOD_SECONDS
+        self._model_time = self.clock()
+        self._next_tick = self._model_time + PERIOD_SECONDS
         self._lock = threading.RLock()
 
     def sync_clock(self, now: float | None = None) -> None:
         with self._lock:
-            self._next_tick = (self.clock() if now is None else now) + PERIOD_SECONDS
+            self._model_time = self.clock() if now is None else now
+            self._next_tick = self._model_time + PERIOD_SECONDS
+
+    def _presence_step(self, now):
+        if self.presence:
+            self._absent_since = None
+            if self._auto_off:
+                self.power, self._auto_off = True, False
+        elif self.power:
+            if self._absent_since is None:
+                self._absent_since = now
+            if now - self._absent_since + 1e-9 >= 60.0:
+                self.power, self._auto_off = False, True
+                self._absent_since = None
+        self.current_lux = self._measure_lux()
 
     def tick(self, now: float | None = None, *, max_steps: int = 50) -> int:
         now = self.clock() if now is None else now
         count = 0
         with self._lock:
+            self._model_time = now
+            self._presence_step(now)
             while count < max_steps and now + 1e-9 >= self._next_tick:
                 self._step()
                 self._next_tick += PERIOD_SECONDS
@@ -45,6 +64,9 @@ class PidSimulator:
 
     def step(self) -> dict[str, int | bool | str]:
         with self._lock:
+            # step() is deterministic even with a frozen clock; tick() uses elapsed time.
+            self._model_time += PERIOD_SECONDS
+            self._presence_step(self._model_time)
             self._step()
             return self.telemetry()
 
@@ -58,18 +80,27 @@ class PidSimulator:
         if unknown:
             raise ValueError(f"Unknown lamp fields: {', '.join(sorted(unknown))}")
         with self._lock:
-            defaults = {"FOCUS": {"cct": 5200, "target_lux": 600}, "NIGHT": {"cct": 2700, "brightness": 18}}
-            updates = {**defaults.get(updates.get("mode"), {}), **updates}
-            if "power" in updates:
-                self.power = bool(updates["power"])
-            if "brightness" in updates:
-                self.brightness = int(updates["brightness"])
+            # Match the wire order POWER -> BRIGHT -> MODE -> CCT -> TARGET_LUX.
+            previous = self.power, self.brightness, self.mode
+            if 'power' in updates:
+                self._auto_off, self._absent_since = False, None
+                self.power = bool(updates['power'])
+                self._presence_step(max(self.clock(), self._model_time))
+            if 'brightness' in updates:
+                self.brightness = int(updates['brightness'])
+                self.mode = 'MANUAL'
+            if 'mode' in updates:
+                self.mode = str(updates['mode'])
+                if self.mode == 'FOCUS':
+                    self.cct, self.target_lux = 5200, 600
+                elif self.mode == 'NIGHT':
+                    self.cct, self.brightness = 2700, 18
+            if previous != (self.power, self.brightness, self.mode):
+                self._previous_error = self._previous_previous_error = 0.0
             if "cct" in updates:
                 self.cct = int(updates["cct"])
             if "target_lux" in updates:
                 self.target_lux = int(updates["target_lux"])
-            if "mode" in updates:
-                self.mode = str(updates["mode"])
             self.current_lux = self._measure_lux()
 
     def set_alarm(self, active: bool) -> None:
@@ -88,6 +119,7 @@ class PidSimulator:
                 self.ambient_lux = 220
             elif event == "toggle_presence":
                 self.presence = not self.presence
+                self._presence_step(max(self.clock(), self._model_time))
             elif event == "pinch_demo":
                 self.brightness = 65 if value is None else value
                 self.mode = "MANUAL"

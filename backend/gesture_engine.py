@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import logging
 import math
 import os
+from pathlib import Path
 import threading
 import time
 from typing import Callable, Sequence
@@ -123,7 +124,10 @@ class GestureStateMachine:
         pinch_alpha: float = 0.35,
         pinch_interval_seconds: float = 0.125,
         dropout_tolerance_seconds: float = 0.15,
+        max_frame_gap: float | None = 0.30,
     ):
+        self.max_frame_gap = max_frame_gap
+        self._last_frame = None
         self.now = now
         self.cooldown_seconds = cooldown_seconds
         self.pinch_alpha = pinch_alpha
@@ -139,6 +143,11 @@ class GestureStateMachine:
         self.last_triggered_gesture: str | None = None
         self.progress = 0.0
 
+    def reset(self):
+        self._last_frame = self._missing_since = self._candidate = self._started_at = None
+        self._triggered_for = self._pinch_ema = None
+        self.progress = 0.0
+
     def update(
         self,
         gesture: str | None,
@@ -146,6 +155,11 @@ class GestureStateMachine:
         now: float | None = None,
     ) -> GestureUpdate:
         current_time = self.now() if now is None else now
+        if (self._candidate == 'fist_sos' and self._last_frame is not None
+                and self.max_frame_gap is not None
+                and not 0 <= current_time - self._last_frame <= self.max_frame_gap + 1e-9):
+            self.reset()
+        self._last_frame = current_time
         if gesture is not None and gesture not in GESTURES:
             raise ValueError(f"Unknown gesture: {gesture}")
         if self._candidate is not None and gesture is None and self.dropout_tolerance_seconds > 0:
@@ -189,7 +203,7 @@ class GestureStateMachine:
             self._last_pinch_at = current_time
             return GestureUpdate(gesture, 1.0, None, round(self._pinch_ema))
 
-        if elapsed < hold_seconds or self._triggered_for == gesture:
+        if elapsed + 1e-9 < hold_seconds or self._triggered_for == gesture:
             return GestureUpdate(gesture, self.progress, None, None)
         if current_time - self._last_trigger_at < self.cooldown_seconds:
             return GestureUpdate(gesture, 1.0, None, None)
@@ -197,6 +211,51 @@ class GestureStateMachine:
         self._triggered_for = gesture
         self.last_triggered_gesture = gesture
         return GestureUpdate(gesture, 1.0, gesture, None)
+
+
+_model_lock = threading.Lock()
+
+
+def create_hands(confidence, *, root=None):
+    """Use stock Hands when possible. On Windows read the graph via Python's
+    Unicode-aware I/O, then initialize the same CPU graph and model assets.
+    No chdir, site-packages edits, or global Python path monkeypatches.
+    """
+    import mediapipe as mp
+    from mediapipe.python import solution_base
+    from mediapipe.framework import calculator_pb2
+
+    hands = mp.solutions.hands
+    root = Path(root) if root else Path(mp.__file__).resolve().parents[1]
+    graph = root / hands._BINARYPB_FILE_PATH
+    for resource in (graph, root/'mediapipe/modules/hand_landmark/hand_landmark_full.tflite',
+                     root/'mediapipe/modules/palm_detection/palm_detection_full.tflite'):
+        if not resource.is_file():
+            raise FileNotFoundError(f'Missing MediaPipe resource: {resource}')
+    with _model_lock:
+        if os.name != 'nt' or str(root).isascii():
+            return hands.Hands(max_num_hands=1, min_detection_confidence=confidence,
+                               min_tracking_confidence=confidence)
+        relative = os.path.relpath(root)
+        if not relative.isascii():
+            raise OSError(f'MediaPipe needs an ASCII relative resource directory: {relative}; start in project root')
+
+        class UnicodeHands(hands.Hands):
+            # SolutionBase resets the native resource directory before graph
+            # validation. Set it after validation, before CalculatorGraph starts.
+            def _initialize_graph_interface(self, *args, **kwargs):
+                solution_base.resource_util.set_resource_dir(relative)
+                return super()._initialize_graph_interface(*args, **kwargs)
+
+            def __init__(self):
+                solution_base.SolutionBase.__init__(
+                    self, graph_config=calculator_pb2.CalculatorGraphConfig.FromString(graph.read_bytes()),
+                    side_inputs={'model_complexity':1, 'num_hands':1, 'use_prev_landmarks':True},
+                    calculator_params={
+                        'palmdetectioncpu__TensorsToDetectionsCalculator.min_score_thresh': confidence,
+                        'handlandmarkcpu__ThresholdingCalculator.threshold': confidence,
+                    }, outputs=['multi_hand_landmarks','multi_hand_world_landmarks','multi_handedness'])
+        return UnicodeHands()
 
 
 class CameraVisionWorker:
@@ -283,12 +342,9 @@ class CameraVisionWorker:
                 if hands is None or requested_confidence != applied_confidence:
                     if hands is not None:
                         hands.close()
-                    hands = mp.solutions.hands.Hands(
-                        static_image_mode=False,
-                        max_num_hands=1,
-                        min_detection_confidence=requested_confidence,
-                        min_tracking_confidence=requested_confidence,
-                    )
+                    self._set_ready(False)
+                    hands = None
+                    hands = create_hands(requested_confidence)
                     applied_confidence = requested_confidence
                 if camera is None:
                     camera = cv2.VideoCapture(self.camera_index)
@@ -299,7 +355,6 @@ class CameraVisionWorker:
                         camera = None
                         self._stop.wait(1.0)
                         continue
-                    self._set_ready(True)
                     self._log(f"Camera {self.camera_index} connected.", "INFO")
 
                 success, image = camera.read()
@@ -322,6 +377,14 @@ class CameraVisionWorker:
                     detection = classify_landmarks(hand.landmark)
                     if results.multi_handedness:
                         confidence = results.multi_handedness[0].classification[0].score
+                encoded, buffer = cv2.imencode('.jpg', image)
+                if not encoded:
+                    self._set_ready(False)
+                    self._log('OpenCV failed to encode camera frame as JPEG.', 'ERROR')
+                    continue
+                with self._lock:
+                    self._frame_jpeg = buffer.tobytes()
+                    self._camera_ready = True
                 if self.on_frame:
                     self.on_frame(image, bool(results.multi_hand_landmarks))
                 update = self.state_machine.update(detection.gesture, detection.brightness)
@@ -335,12 +398,6 @@ class CameraVisionWorker:
                     fps_started = now
                 else:
                     fps = None
-                encoded, buffer = cv2.imencode(".jpg", image)
-                if not encoded:
-                    self._log("OpenCV failed to encode camera frame as JPEG.", "ERROR")
-                    continue
-                with self._lock:
-                    self._frame_jpeg = buffer.tobytes()
                 updates = {
                     "camera_ready": True,
                     "detected_gesture": update.gesture,
@@ -366,7 +423,13 @@ class CameraVisionWorker:
     def _set_ready(self, ready: bool) -> None:
         with self._lock:
             self._camera_ready = ready
-        self._publish(camera_ready=ready)
+            if not ready:
+                self._frame_jpeg = None
+                self.state_machine.reset()
+        if ready:
+            self._publish(camera_ready=True)
+        else:
+            self._publish(camera_ready=False, detected_gesture=None, gesture_progress=0.0, fps=0.0)
 
     def _publish(self, **updates) -> None:
         self.on_update(**updates)

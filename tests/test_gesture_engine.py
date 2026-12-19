@@ -102,6 +102,8 @@ class GestureStateMachineTests(unittest.TestCase):
 
     def test_one_second_fist_never_triggers_sos_and_release_resets_progress(self):
         self.machine.update("fist_sos", now=0.0)
+        for tick in range(1, 10):
+            self.assertIsNone(self.machine.update("fist_sos", now=tick / 10).triggered)
         held = self.machine.update("fist_sos", now=1.0)
         self.assertIsNone(held.triggered)
         self.assertAlmostEqual(held.progress, 1.0 / 1.8)
@@ -114,6 +116,8 @@ class GestureStateMachineTests(unittest.TestCase):
 
     def test_short_dropout_preserves_hold_without_triggering_on_missing_frame(self):
         self.machine.update("fist_sos", now=0)
+        for tick in range(1, 18):
+            self.assertIsNone(self.machine.update("fist_sos", now=tick / 10).triggered)
         held = self.machine.update("fist_sos", now=1.75)
         self.assertEqual(self.machine.update(None, now=1.76).progress, held.progress)
         self.assertIsNone(self.machine.update(None, now=1.81).triggered)
@@ -121,6 +125,8 @@ class GestureStateMachineTests(unittest.TestCase):
 
     def test_fist_sos_triggers_at_1_8_seconds(self):
         self.machine.update("fist_sos", now=0.0)
+        for tick in range(1, 18):
+            self.assertIsNone(self.machine.update("fist_sos", now=tick / 10).triggered)
         before = self.machine.update("fist_sos", now=1.79)
         self.assertIsNone(before.triggered)
         self.assertAlmostEqual(before.progress, 1.79 / 1.8)

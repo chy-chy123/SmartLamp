@@ -50,12 +50,15 @@ class ApiAndConfigTests(unittest.TestCase):
         links = device.snapshot()
         links.update(active_transport="serial", demo_mode=False)
         now = [10.0]
-        with patch.object(device, "snapshot", return_value=links), patch.object(
+        # This case exercises the post-ACK guard. Rejection now has its own regression.
+        with patch.object(device, "send_bound", return_value="ack"), patch.object(device, "snapshot", return_value=links), patch.object(
                 hub, "_monotonic", side_effect=lambda: now[0]):
             response = self.client.post("/api/security", json={"armed": True})
             self.assertTrue(response.json["state"]["security"]["armed"])
             stale = dict(sim.telemetry(), armed=False)
-            hub.apply_local_telemetry(stale)
+            # Feed the serial sample store (the hub no longer caches stale local TEL).
+            from backend.device_link import record_sample
+            record_sample(device._samples['serial'], stale, time.time(), time.monotonic())
             now[0] += 1.49
             self.assertTrue(hub.get_snapshot()["security"]["armed"])
             now[0] += 0.02

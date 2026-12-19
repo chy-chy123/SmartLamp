@@ -87,6 +87,11 @@ def parse_ack_line(line: str) -> dict[str, Any]:
 
 def parse_telemetry_line(line: str) -> dict[str, Any]:
     text = _line_text(line)
+    invalid_lux = text.startswith('TEL2:')
+    if invalid_lux:
+        if not text.endswith(',lux_valid=0'):
+            raise ValueError('TEL2 requires lux_valid=0')
+        text = 'TEL:' + text[5:].removesuffix(',lux_valid=0')
     if not text.startswith("TEL:"):
         raise ValueError("Telemetry frame must start with TEL:")
     pairs = text[4:].split(",")
@@ -108,7 +113,7 @@ def parse_telemetry_line(line: str) -> dict[str, Any]:
     _range(integers["power"], 0, 1, "power")
     _range(integers["bright"], 0, 100, "bright")
     _range(integers["cct"], 2700, 6500, "cct")
-    if integers["lux"] < 0:
+    if integers["lux"] < 0 or (invalid_lux and values["lux"] != "0"):
         raise ValueError("Telemetry field lux is out of range")
     _range(integers["target_lux"], 100, 800, "target_lux")
     for key in ("presence", "alarm", "armed"):
@@ -120,7 +125,7 @@ def parse_telemetry_line(line: str) -> dict[str, Any]:
         "power": bool(integers["power"]),
         "brightness": integers["bright"],
         "cct": integers["cct"],
-        "lux": integers["lux"],
+        "lux": None if invalid_lux else integers["lux"],
         "target_lux": integers["target_lux"],
         "mode": values["mode"],
         "presence": bool(integers["presence"]),

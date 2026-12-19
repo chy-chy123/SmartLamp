@@ -7,6 +7,8 @@ import threading
 import time
 from typing import Callable
 
+from flask import g, has_request_context
+
 from .config_store import ConfigStore
 from .pid_sim import PERIOD_SECONDS, PidSimulator
 from .protocol import parse_telemetry_line
@@ -33,13 +35,13 @@ class SmartLampHub:
         self.active_device_id = "lamp-main"
         self.server_mode = "local"
         self.auth_required = False
-        self._local_telemetry = None
+        self._security_views = {}
         self.camera_worker = None
         self.security = None
         self._frame_jpeg: bytes | None = None
         self._stop = threading.Event()
         self._was_demo = True
-        self._armed_guard_until = 0.0
+        self._arm_guards = {}
         self._simulation_thread: threading.Thread | None = None
         self._last_history_tick: float | None = None
         self._state = {
@@ -100,8 +102,21 @@ class SmartLampHub:
             "logs": [],
         }
         self.add_log("系统就绪，当前硬件状态待检测", "INFO")
-        self._initial_telemetry = parse_telemetry_line(self.simulator.telemetry_line())
-        self.apply_telemetry(self._initial_telemetry)
+        self.apply_telemetry(parse_telemetry_line(self.simulator.telemetry_line()))
+
+    @property
+    def active_device_id(self):
+        # A browser selection must never retarget the autonomous camera/MCU.
+        if has_request_context():
+            return getattr(g, 'lamp_id', self._default_id)
+        return self._default_id
+
+    @active_device_id.setter
+    def active_device_id(self, value):
+        if has_request_context() and hasattr(self, '_default_id'):
+            g.lamp_id = value
+        else:
+            self._default_id = value
 
     def attach_device_link(self, device_link) -> None:
         self.device_link = device_link
@@ -143,29 +158,18 @@ class SmartLampHub:
         with self._lock:
             if device_id not in {row["id"] for row in self.registry.list_public(None, {})}:
                 raise KeyError(device_id)
-            if self.active_device_id != device_id:
-                self.active_device_id = device_id
-                self._armed_guard_until = 0.0
-                self._telemetry_history.clear()
-                self._state["telemetry_history"] = []
-                self._last_history_tick = None
+            self.active_device_id = device_id
 
     def delete_device(self, device_id):
         with self._lock:
             self.registry.delete_device(device_id)
+            self._security_views.pop(device_id, None)
+            self._arm_guards.pop(device_id, None)
+            replacement = self.registry.list_public(None, {})[0]['id']
+            if self._default_id == device_id:
+                self._default_id = replacement
             if self.active_device_id == device_id:
-                self.select_device(self.registry.list_public(None, {})[0]["id"])
-
-    def apply_local_telemetry(self, telemetry):
-        with self._lock:
-            self._local_telemetry = telemetry
-            if not self.cloud_gateway or not self.cloud_gateway.is_online(self.active_device_id):
-                self.apply_telemetry(telemetry)
-
-    def apply_cloud_telemetry(self, device_id, telemetry):
-        with self._lock:
-            if self.active_device_id == device_id:
-                self.apply_telemetry(telemetry)
+                self.active_device_id = replacement
 
     @staticmethod
     def _lamp_from_telemetry(telemetry):
@@ -174,7 +178,7 @@ class SmartLampHub:
             ("target_lux", "target_lux"), ("current_lux", "lux"), ("presence", "presence"),
             ("alarm_active", "alarm"))}
 
-    def _devices(self, active, links):
+    def _devices(self, active, links, lamp):
         if not self.registry:
             return []
         rows = self.registry.list_public(active, {})
@@ -187,7 +191,7 @@ class SmartLampHub:
                        lamp=self._lamp_from_telemetry(telemetry) if telemetry else None)
             if row["is_active"]:
                 transport = links["active_transport"]
-                row.update(online=transport != "demo", transport=transport, lamp=dict(self._state["lamp"]))
+                row.update(online=transport in ("cloud", "esp32", "serial"), transport=transport, lamp=dict(lamp))
                 if transport in ("esp32", "serial"):
                     row["last_seen_at"] = links["mcu_last_telemetry_at"]
         return rows
@@ -208,31 +212,52 @@ class SmartLampHub:
             return 0
         return self.simulator.tick(now)
 
-    def get_snapshot(self) -> dict:
-        # DeviceLink invokes telemetry callbacks under its lock. Never take that
-        # lock while holding the hub lock; retry if the selected device changed.
-        while True:
-            active = self.active_device_id
-            links = self.device_link.snapshot(active) if self.device_link else None
-            with self._lock:
-                if active == self.active_device_id:
-                    return self._snapshot_locked(active, links or self._state["links"])
-
-    def _snapshot_locked(self, active, links) -> dict:
-        self._tick_locked(links["demo_mode"])
-        if links["demo_mode"]:
-            telemetry = parse_telemetry_line(self.simulator.telemetry_line())
-        elif links["active_transport"] == "cloud":
-            telemetry = (self.cloud_gateway.device_runtime(active).get("telemetry")
-                         or self._initial_telemetry)
+    def get_snapshot(self, device_id=None, *, enhanced=False) -> dict:
+        # Never acquire a link lock from inside the hub lock: receive callbacks
+        # enter the hub in the opposite order. Copy the reading and its history
+        # from one connection generation, not the process-wide last sample.
+        active = device_id or self.active_device_id
+        device = self.device_link
+        links = device.snapshot(active) if device else self._state['links'].copy()
+        source = links['active_transport']
+        if self.cloud_gateway:
+            runtime = self.cloud_gateway.device_runtime(active)
+            source = 'cloud' if runtime['online'] else 'offline'
+            links.update(demo_mode=False, esp32_connected=runtime['online'],
+                         active_transport='cloud' if runtime['online'] else None,
+                         mcu_last_ack=runtime.get('last_ack'), mcu_last_telemetry_at=runtime.get('telemetry_at'))
+        elif source != 'demo':
+            runtime = device.local_runtime(source)
+            links.update(mcu_last_ack=runtime.get('last_ack'), mcu_last_telemetry_at=runtime.get('telemetry_at'))
         else:
-            telemetry = self._local_telemetry or self._initial_telemetry
-        self.apply_telemetry(telemetry, append_history=False)
-        self._state.update(active_device_id=active, devices=self._devices(active, links),
-                           server_mode=self.server_mode, auth_required=self.auth_required)
-        self._state["timestamp"] = self.clock()
-        self._state["links"] = links
-        return deepcopy(self._state)
+            runtime = {}
+            if device and device.bind(active).transport == 'offline':
+                source = 'offline'
+                links.update(demo_mode=False, active_transport=None)
+        with self._lock:
+            self._tick_locked(source == 'demo')
+            state = deepcopy(self._state)
+            sample = runtime.get('telemetry')
+            if source == 'demo':
+                sample = self.simulator.telemetry()
+            else:
+                state['telemetry_history'] = list(runtime.get('history', ()))
+            lamp = self._lamp_from_telemetry(sample) if sample else dict.fromkeys(state['lamp'])
+            state['lamp'] = lamp
+            state['security'].update(deepcopy(self._security_views.get(active, {})))
+            guard, armed = self._arm_guards.get(active, (0, None))
+            state['security']['armed'] = (armed if self._monotonic() < guard else
+                                          sample['armed'] if sample else None)
+            state.update(active_device_id=active, devices=self._devices(active, links, lamp),
+                         server_mode=self.server_mode, auth_required=self.auth_required,
+                         timestamp=self.clock(), links=links)
+            if enhanced:
+                fresh = sample is not None and source != 'demo'
+                state['quality'] = dict(source=source, fresh=fresh,
+                                        lux_valid=sample['lux'] is not None if fresh else None,
+                                        mcu_ack=bool(runtime.get('matched_ack') if self.cloud_gateway
+                                                     else runtime.get('last_ack')))
+            return state
 
     def apply_telemetry(self, telemetry: dict, append_history: bool = True) -> None:
         with self._lock:
@@ -245,13 +270,12 @@ class SmartLampHub:
             lamp["current_lux"] = telemetry["lux"]
             lamp["presence"] = telemetry["presence"]
             lamp["alarm_active"] = telemetry["alarm"]
-            if self._monotonic() >= self._armed_guard_until:
-                self._state["security"]["armed"] = telemetry["armed"]
+            self._state["security"]["armed"] = telemetry["armed"]
             if append_history:
                 self._append_telemetry_locked(telemetry)
 
     def update_lamp(self, updates: dict) -> None:
-        if self.device_link and not self.device_link.snapshot()["demo_mode"]:
+        if self.device_link and self.device_link.target().transport != 'demo':
             return
         self.simulator.set_lamp(**updates)
         telemetry = parse_telemetry_line(self.simulator.telemetry_line())
@@ -262,13 +286,14 @@ class SmartLampHub:
             self._state["vision"].update(updates)
             self._state["timestamp"] = self.clock()
 
-    def update_security(self, **updates) -> None:
-        online = "armed" in updates and self.device_link and not self.device_link.snapshot()["demo_mode"]
+    def update_security(self, *, device_id=None, **updates) -> None:
+        active = device_id or self.active_device_id
+        online = 'armed' in updates and self.device_link and not self.device_link.snapshot(active)['demo_mode']
         with self._lock:
-            if "armed" in updates:
-                self._armed_guard_until = self._monotonic() + 1.5 if online else 0.0
-            self._state["security"].update(updates)
-            self._state["timestamp"] = self.clock()
+            if 'armed' in updates:
+                self._arm_guards[active] = (self._monotonic() + 1.5 if online else 0.0, updates['armed'])
+            self._security_views.setdefault(active, {}).update(updates)
+            self._state['timestamp'] = self.clock()
 
     def update_links(self, **updates) -> None:
         with self._lock:
@@ -281,6 +306,9 @@ class SmartLampHub:
             self._state["vision"]["mapping"] = dict(config["mapping"])
             self._state["security"]["alert_cooldown_seconds"] = config["alert_cooldown_seconds"]
             self._state["security"]["last_notification"]["provider"] = config["notification_provider"]
+            for view in self._security_views.values():
+                if 'last_notification' in view:
+                    view['last_notification']['provider'] = config['notification_provider']
             self._state["links"]["esp32_url"] = config["esp32_url"]
             self._state["links"]["serial_port"] = config["serial_port"]
 
@@ -309,7 +337,7 @@ class SmartLampHub:
 
     def _simulation_loop(self) -> None:
         while not self._stop.wait(PERIOD_SECONDS):
-            demo = not self.device_link or self.device_link.snapshot()["demo_mode"]
+            demo = not self.device_link or self.device_link.target().transport == 'demo'
             with self._lock:
                 if self._tick_locked(demo):
                     self.apply_telemetry(parse_telemetry_line(self.simulator.telemetry_line()))

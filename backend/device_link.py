@@ -11,6 +11,8 @@ import threading
 import time
 from typing import Callable
 
+from flask import g, has_request_context
+
 import serial
 import serial.tools.list_ports
 
@@ -48,6 +50,30 @@ class PendingAck:
     result: str | None = None
 
 
+@dataclass(frozen=True)
+class Target:
+    device_id: str
+    transport: str
+    connection: object = None
+
+
+def record_sample(runtime, telemetry, now, sample_time):
+    if sample_time - runtime.get('sample_time', sample_time) >= 3.0:
+        runtime.pop('history', None)
+    runtime.update(telemetry=telemetry, telemetry_at=now, sample_time=sample_time)
+    if telemetry['lux'] is not None:
+        runtime.setdefault('history', deque(maxlen=60)).append({
+            't': time.strftime('%H:%M:%S', time.localtime(now)), 'lux':telemetry['lux'],
+            'brightness':telemetry['brightness'], 'cct':telemetry['cct']})
+
+
+def fresh_sample(runtime, now):
+    if 'sample_time' not in runtime or not 0 <= now - runtime['sample_time'] < 3.0:
+        runtime.pop('telemetry', None)
+        runtime.pop('history', None)
+    return runtime
+
+
 class DeviceLink:
     def __init__(self, esp32_url: str = "", serial_port: str = "AUTO",
                  on_telemetry: Callable[[dict], None] | None = None,
@@ -66,6 +92,7 @@ class DeviceLink:
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._queue = deque()
+        self._batches = [threading.RLock() for _ in range(32)]
         self._stop = threading.Event()
         self._workers = set()
         self._running = False
@@ -80,6 +107,8 @@ class DeviceLink:
         self._breaker_until = 0.0
         self._mcu_last_ack = self._mcu_last_telemetry_at = None
         self._serial_warning_reported = False
+        self._samples = {'esp32':{}, 'serial':{}}
+        self._had_local_link = False
 
     def _launch(self, name, target, *args):
         def run():
@@ -100,8 +129,9 @@ class DeviceLink:
             self._stop.clear()
             self._running = True
             self._launch("smartlamp-cmd-tx", self._command_loop)
-            self._launch("smartlamp-heartbeat", self._heartbeat_loop, "esp32")
-            self._launch("smartlamp-serial-heartbeat", self._heartbeat_loop, "serial")
+            if not self.cloud_gateway:
+                self._launch("smartlamp-heartbeat", self._heartbeat_loop, "esp32")
+                self._launch("smartlamp-serial-heartbeat", self._heartbeat_loop, "serial")
 
     def close(self):
         with self._condition:
@@ -137,19 +167,50 @@ class DeviceLink:
             raise ValueError("send_command requires a complete v2 CMD frame")
         return int(match[1]), "PONG" if match[2] == "PING" else "OK"
 
-    def enqueue_command(self, frame, *, coalesce_key=None):
+    def bind(self, device_id):
+        gateway = self.cloud_gateway
+        if gateway:
+            session = gateway.session_for(device_id)
+            if session:
+                return Target(device_id, 'cloud', session)
+            # No device identity in the legacy UART/LAN protocol. A lost
+            # authenticated cloud link is never proof of local ownership.
+            return Target(device_id, 'offline')
+        if device_id != 'lamp-main':
+            return Target(device_id, 'offline')
+        with self._lock:
+            if self._tcp is not None and self._esp32_connected:
+                return Target(device_id, 'esp32', self._tcp)
+            if self._serial is not None and self._serial_ready:
+                return Target(device_id, 'serial', self._serial)
+            if self._tcp is not None:
+                return Target(device_id, 'esp32', self._tcp)
+            configured = (self._endpoint or self._had_local_link or self._serial is not None
+                          or self.requested_serial_port.upper() != 'AUTO')
+            return Target(device_id, 'offline' if configured else 'demo')
+
+    def target(self):
+        if has_request_context() and hasattr(g, 'target'):
+            return g.target
+        return self.bind(self._active_id())
+
+    def batch_lock(self, target):
+        return self._batches[hash(target.device_id) % len(self._batches)]
+
+    def enqueue_command(self, frame, *, coalesce_key=None, target=None):
         """Safely enqueue before start(); start() drains the queue in FIFO order."""
         self._frame_info(frame)
+        if target is None and (self.cloud_gateway or self._tcp or self._serial or callable(self.active_device_id)):
+            target = self.target()
         with self._condition:
             if self._stop.is_set():
                 return
-            device_id = self._active_id() if self.cloud_gateway else None
             if coalesce_key is not None:
                 for i, (key, _, queued_id) in enumerate(self._queue):
-                    if key == coalesce_key and queued_id == device_id:
-                        self._queue[i] = (coalesce_key, frame, device_id)
+                    if key == coalesce_key and queued_id == target:
+                        self._queue[i] = (coalesce_key, frame, target)
                         return
-            self._queue.append((coalesce_key, frame, device_id))
+            self._queue.append((coalesce_key, frame, target))
             self._condition.notify()
 
     def _command_loop(self):
@@ -158,11 +219,12 @@ class DeviceLink:
                 self._condition.wait_for(lambda: self._queue or self._stop.is_set())
                 if self._stop.is_set():
                     return
-                _, frame, device_id = self._queue.popleft()
-            if device_id is None:
+                _, frame, target = self._queue.popleft()
+            if target is None:
                 self.send_command(frame)
             else:
-                self._send_for_device(frame, device_id)
+                if not self.send_command(frame, target) and target.transport != "demo":
+                    self._log(f'Queued command not confirmed for {target.device_id}: {frame.strip()}', 'WARN')
 
     def _connection(self, transport):
         attr = "_tcp" if transport == "esp32" else "_serial"
@@ -207,6 +269,7 @@ class DeviceLink:
                     self._close_io(connection)
                     return None
                 setattr(self, attr, connection)
+                self._had_local_link = True
                 if transport == "serial":
                     self._serial_port = port
                     self._serial_warning_reported = False
@@ -231,6 +294,8 @@ class DeviceLink:
             if connection is None or getattr(self, attr) is not connection:
                 return
             setattr(self, attr, None)
+            self._samples[transport].clear()
+            self._mcu_last_ack = self._mcu_last_telemetry_at = None
             if transport == "esp32":
                 self._esp32_connected = False
                 if reason:
@@ -251,7 +316,7 @@ class DeviceLink:
         with self._lock:
             current = self._tcp if transport == "esp32" else self._serial
             if current is not connection or self._stop.is_set():
-                return "disconnected"
+                return "not_sent"
             if seq in self.pending_acks:
                 raise ValueError("Command sequence is already pending")
             self.pending_acks[seq] = pending
@@ -281,23 +346,48 @@ class DeviceLink:
     def _active_id(self):
         return self.active_device_id() if callable(self.active_device_id) else self.active_device_id
 
-    def send_command(self, frame):
-        return self._send_for_device(frame, self._active_id())
+    def send_command(self, frame, target=None):
+        if target is None and not self.cloud_gateway and not has_request_context():
+            return self._send_for_device(frame, self._active_id())
+        target = target or self.target()
+        with self.batch_lock(target):
+            return self.send_bound(frame, target) == "ack"
+
+    def send_bound(self, frame, target):
+        seq, expected = self._frame_info(frame)
+        if target.transport == 'cloud':
+            return self.cloud_gateway.exchange(target.device_id, target.connection, frame)
+        if target.transport in ('esp32', 'serial'):
+            return self._exchange(target.transport, target.connection, frame, seq, expected)
+        return 'simulated' if target.transport == 'demo' else 'not_sent'
+
+    def execute(self, frames, target=None):
+        """Stop at first unconfirmed command; never send the remainder elsewhere."""
+        target = target or self.target()
+        results = []
+        failed = False
+        with self.batch_lock(target):
+            for frame in frames:
+                seq, _ = self._frame_info(frame)
+                raw = 'not_sent' if failed else self.send_bound(frame, target)
+                status = {'ack': 'confirmed', 'err': 'rejected', 'simulated': 'simulated',
+                          'not_sent': 'not_sent'}.get(raw, 'unknown')
+                failed = status not in ('confirmed', 'simulated')
+                results.append(dict(seq=seq, status=status))
+        status = 'partial' if failed and results[0]['status'] == 'confirmed' else results[0]['status']
+        if failed:
+            self._log(f'Control {target.device_id}: {status} {results}', 'WARN')
+        return dict(device_id=target.device_id, status=status, commands=results)
 
     def _send_for_device(self, frame, device_id):
+        if self.cloud_gateway or device_id != 'lamp-main':
+            return self.send_command(frame, self.bind(device_id))
         seq, expected = self._frame_info(frame)
-        gateway = self.cloud_gateway
-        if gateway and gateway.is_online(device_id):
-            return gateway.send_command(device_id, frame)
-        for transport in ("esp32", "serial"):
+        for transport in ('esp32', 'serial'):
             connection = self._connection(transport)
             if connection is not None:
-                result = self._exchange(transport, connection, frame, seq, expected)
-                if result == "ack":
-                    return True
-                if result == "err":
-                    return False
-        self._log("No MCU link confirmed command; using demo only when offline.", "WARN")
+                return self._exchange(transport, connection, frame, seq, expected) == 'ack'
+        self._log('No MCU link confirmed command.', 'WARN')
         return False
 
     def _heartbeat_loop(self, transport):
@@ -345,7 +435,7 @@ class DeviceLink:
             self._disconnect(transport, connection, type(exc).__name__)
 
     def _receive_frame(self, line, transport, connection=None):
-        telemetry = parse_telemetry_line(line) if line.startswith("TEL:") else None
+        telemetry = parse_telemetry_line(line) if line.startswith(("TEL:", "TEL2:")) else None
         ack = parse_ack_line(line) if telemetry is None else None
         if ack and ((ack["type"] == "ACK" and ack["status"] not in {"OK", "PONG"})
                     or (ack["type"] == "ERR" and ack["code"] not in {"BAD_FORMAT", "OUT_OF_RANGE"})):
@@ -355,6 +445,8 @@ class DeviceLink:
             if connection is not None and current is not connection:
                 return
             if telemetry is not None:
+                self._had_local_link = True
+                record_sample(self._samples[transport], telemetry, self.clock(), time.monotonic())
                 if transport == "serial":
                     self._serial_ready = True
                 if transport == "esp32" or not self._esp32_connected:
@@ -377,9 +469,17 @@ class DeviceLink:
                     else:
                         self._serial_ready = True
                 if pending.result is not None:
+                    self._had_local_link = True
+                    self._samples[transport]['last_ack'] = line
                     pending.event.set()
             if ack["type"] == "ERR":
                 self._log("MCU rejected command: " + ack["code"], "WARN")
+
+    def local_runtime(self, transport):
+        with self._lock:
+            data = self._samples.get(transport, {}).copy()
+            data['history'] = list(data.get('history', ()))
+            return fresh_sample(data, time.monotonic())
 
     def snapshot(self, device_id=None):
         gateway = self.cloud_gateway
@@ -388,15 +488,19 @@ class DeviceLink:
         runtime = gateway.device_runtime(device_id) if gateway else {}
         cloud = runtime.get("online", False)
         with self._lock:
-            active = "cloud" if cloud else "esp32" if self._esp32_connected else "serial" if self._serial_ready else "demo"
+            local = not gateway and device_id == 'lamp-main'
+            active = ('cloud' if cloud else 'esp32' if local and self._esp32_connected else
+                      'serial' if local and self._serial_ready else
+                      'esp32' if local and self._tcp is not None else
+                      'serial' if local and self._serial is not None else 'demo')
             return {
                 "active_transport": active,
                 "serial_port": self._serial_port or self.requested_serial_port,
-                "serial_connected": self._serial is not None,
+                "serial_connected": local and self._serial is not None,
                 "esp32_url": self.esp32_url,
-                "esp32_connected": cloud or self._esp32_connected,
-                "mcu_last_ack": runtime.get("last_ack") if cloud else self._mcu_last_ack,
-                "mcu_last_telemetry_at": runtime.get("telemetry_at") if cloud else self._mcu_last_telemetry_at,
+                "esp32_connected": cloud or (local and self._esp32_connected),
+                "mcu_last_ack": runtime.get("last_ack") if not local else self._mcu_last_ack,
+                "mcu_last_telemetry_at": runtime.get("telemetry_at") if not local else self._mcu_last_telemetry_at,
                 "cloud_gateway_enabled": gateway is not None,
                 "cloud_tcp_port": gateway.bound_port if gateway else None,
                 "cloud_connected_devices": ids,

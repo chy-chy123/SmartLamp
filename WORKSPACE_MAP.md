@@ -6,6 +6,15 @@
 
 ---
 
+## 2026-12-19 第一阶段整改增量（backend 待合流）
+
+以下状态优先于旧版“已验收”标记。原始审查 [HANDOFF_READINESS_20261219](docs/HANDOFF_READINESS_20261219.md)；本轮 [工程交接与验收边界](docs/HANDOFF_PHASE1_20261219.md) 和 [朱鸢兄联调工单](docs/WORKORDER_PHASE1_INTEGRATION_20261219.md)，与原 `docs/WORKORDER_GEMINI_FRONTEND_20261219.md` 配合使用。
+
+- `app.py`、`backend/`：会话目标、连接绑定、分帧结果、纯模拟隔离、遥测有效性与新版状态，手势连续性、中文资源加载；新增 `backend/alarm_photos.py` 绑定客户端求助事件和抓拍。
+- `firmware/stm32f407_hal/Core/App/`：失效照度、OLED、TEL2、双口应答背压；`firmware/esp32_micropython/main.py` 放行 TEL2。先升级后端，再升级桥接和主控。
+- `tests/test_reliability.py`、`tests/test_vision_reliability.py`、`tests/test_control_parity.py`；`tests/hal/stm32f4xx_hal.h`、`test_app.c`、`trajectory.c` 仅用于主机故障注入及数字轨迹对照，不得用于上板。
+- 本机 `archive/temp/phase1_reliability_05cb96e_01/`：红绿日志、`verification.txt`、`phase1.patch`、`phase1.zip` 与 `rollback.py`。原 `archive/temp/readiness_05cb96e_01/` 不覆盖。pytest 118 项及 11 子测试、C99 和模拟 HAL 已通过；浏览器、MCU 交叉编译、实板时延与光学验收均待完成。
+
 ## 一、顶层目录总览
 
 ```text
@@ -149,8 +158,9 @@ SmartLamp/
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backups/SmartLamp_before_pcb_guide_upgrade_20261204.zip` | 2026-12-04 升级嘉立创 EDA 专业版 PCB 全流程实操规格书前 `docs/` 完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_before_audit_hardening_20261219.zip` | 2026-12-19 发审前全库魔鬼审计前端/外壳/文档加固前完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `archive/backups/SmartLamp_before_pcb_guide_upgrade_20261204.zip` | PCB 规格书升级前文档备份 | **本轮已归档** | 自动/规范轮转 |
+| `backups/SmartLamp_before_audit_hardening_20261219.zip` | 2026-12-19 发审前全库魔鬼审计前端/外壳/文档加固前完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_phase1_reliability_20261219.zip` | 第一阶段整改前备份（175 项，含本地私有资料，禁止外发） | **最新第 1 新** | Codex |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
 | `archive/backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

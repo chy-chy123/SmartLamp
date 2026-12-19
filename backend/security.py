@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 import logging
+import secrets
 from pathlib import Path
 import time
 from threading import Lock
@@ -91,15 +92,15 @@ class SecurityManager:
         cct_text = f"{overlay.get('cct', '--')} K"
         cv2.putText(image, timestamp, (16, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (245, 245, 245), 1)
         cv2.putText(image, f"{lux_text} | {cct_text}", (16, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (245, 245, 245), 1)
-        filename = f"snap_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
+        filename = f"snap_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{secrets.randbits(56)}.jpg"
         path = self.snapshot_dir / filename
         ok, encoded = cv2.imencode(".jpg", image)
         if not ok:
             raise OSError(f"OpenCV failed to encode snapshot: {path}")
         path.write_bytes(encoded.tobytes())
-        self.last_snapshot_url = f"/static/snapshots/{filename}"
-        self._log(f"Snapshot saved: {self.last_snapshot_url}", "INFO")
-        return self.last_snapshot_url
+        url = self.last_snapshot_url = f"/static/snapshots/{filename}"
+        self._log(f"Snapshot saved: {url}", "INFO")
+        return url
 
     def list_snapshots(self) -> list[dict[str, str]]:
         self.snapshot_dir.mkdir(parents=True, exist_ok=True)
@@ -172,12 +173,12 @@ class SecurityManager:
         cooldown = config["alert_cooldown_seconds"]
         with self._alert_lock:
             self.intrusion_state = "alarm"
-            self.last_snapshot_url = snapshot_url or self.last_snapshot_url
+            self.last_snapshot_url = snapshot_url
             if not force and self._last_alert_at is not None and now - self._last_alert_at < cooldown:
                 self._log("Alert suppressed by cooldown.", "WARN")
                 return {"ok": False, "cooldown": True, "notification": self.last_notification}
             self._last_alert_at = now
-            snapshot = self.last_snapshot_url
+            snapshot = snapshot_url
             if submit is not None:
                 provider = config["notification_provider"]
                 key = "serverchan_key" if provider == "serverchan" else "pushplus_token"
