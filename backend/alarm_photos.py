@@ -1,4 +1,5 @@
 """Bounded, one-shot client capture slots. Never join an alarm by 'last photo'."""
+from _thread import LockType
 from dataclasses import dataclass, field
 import secrets
 from threading import Event, Lock
@@ -12,10 +13,16 @@ class Capture:
     ready: Event = field(default_factory=Event)
     url: str | None = None
     claimed: bool = False
+    expired: bool = False
+    lock: LockType = field(default_factory=Lock, repr=False, compare=False, kw_only=True)
 
     def notification_url(self):
         self.ready.wait(max(0, self.created + 2 - monotonic()))
-        return self.url
+        with self.lock:
+            # A no-photo decision is final even if the wait returned early.
+            if self.url is None:
+                self.expired = True
+            return self.url
 
 
 class AlarmPhotos:
@@ -25,7 +32,7 @@ class AlarmPhotos:
         self.latest = {}
 
     def issue(self, owner):
-        key, capture = secrets.token_urlsafe(24), Capture(owner)
+        key, capture = secrets.token_urlsafe(24), Capture(owner, lock=self.lock)
         with self.lock:
             self.slots = {k:v for k,v in self.slots.items() if capture.created-v.created < 120}
             if len(self.slots) >= 256:
@@ -47,10 +54,10 @@ class AlarmPhotos:
             if url is None:
                 with self.lock:
                     slot.claimed = False
-        if monotonic() <= slot.created + 2:
-            slot.url = url
-            slot.ready.set()
-            with self.lock:
+        with self.lock:
+            if not slot.expired and monotonic() <= slot.created + 2:
+                slot.url = url
+                slot.ready.set()
                 if self.latest.get(owner[1]) == key:
                     publish(url)
         return url
