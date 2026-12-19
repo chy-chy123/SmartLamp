@@ -12,13 +12,8 @@
 
   const STORAGE_KEY = "smartlamp_v2_wiring_checked_v2";
 
-  // ---------------------- 1. 全局状态 ----------------------
-  const state = {
-    theme: "dark",
-    xray: true,
-    showWires: true,
-    showLabels: false,
-    showCameraObj: true,
+  // ---------------------- 1. 全局状态（FE03：本地模拟与云端实测彻底分离） ----------------------
+  const simState = {
     powerOn: true,
     brightness: 78,
     cct: 4200,
@@ -26,6 +21,39 @@
     ambientLux: 120,
     targetLux: 500,
     currentLux: 498,
+    mode: "AUTO",
+  };
+
+  const cloudState = {
+    connected: false,
+    status: "unconfirmed", // unconfirmed | selecting | confirmed | mismatch | auth_required | error | offline
+    statusText: "待确认目标",
+    deviceId: null,
+    deviceName: null,
+    demoMode: false,
+    telemetryReady: false,
+    telemetryStale: false,
+    sensorValid: true,
+    powerOn: null,
+    brightness: null,
+    cct: null,
+    pidEnabled: null,
+    targetLux: null,
+    currentLux: null,
+    mode: null,
+    presence: null,
+  };
+
+  let cloudWriteAllowed = false;
+  let cloudControlHandler = null;
+
+  const state = {
+    controlMode: "local_sim", // "local_sim" | "cloud"
+    theme: "dark",
+    xray: true,
+    showWires: true,
+    showLabels: false,
+    showCameraObj: true,
     radarWave: true,
     currentFlow: true,
     wireFilter: "all",
@@ -39,6 +67,56 @@
     checkedWires: loadCheckedWires(),
     time: 0,
   };
+
+  function hasFiniteNumber(val) {
+    return typeof val === "number" && Number.isFinite(val);
+  }
+
+  function getDisplayState() {
+    if (state.controlMode === "cloud") {
+      const hasData = cloudState.telemetryReady;
+      return {
+        isCloud: true,
+        hasData,
+        connected: cloudState.connected,
+        status: cloudState.status,
+        statusText: cloudState.statusText,
+        deviceId: cloudState.deviceId,
+        deviceName: cloudState.deviceName,
+        demoMode: cloudState.demoMode,
+        telemetryStale: cloudState.telemetryStale,
+        sensorValid: cloudState.sensorValid,
+        powerOn: hasData && typeof cloudState.powerOn === "boolean" ? cloudState.powerOn : null,
+        brightness: hasData && hasFiniteNumber(cloudState.brightness) ? cloudState.brightness : null,
+        cct: hasData && hasFiniteNumber(cloudState.cct) ? cloudState.cct : null,
+        pidEnabled: hasData && typeof cloudState.pidEnabled === "boolean" ? cloudState.pidEnabled : null,
+        targetLux: hasData && hasFiniteNumber(cloudState.targetLux) ? cloudState.targetLux : null,
+        currentLux: hasData && cloudState.sensorValid && hasFiniteNumber(cloudState.currentLux) ? cloudState.currentLux : null,
+        mode: hasData ? cloudState.mode : null,
+        presence: hasData ? cloudState.presence : null,
+      };
+    }
+    return {
+      isCloud: false,
+      hasData: true,
+      connected: false,
+      status: "local_sim",
+      statusText: "本地独立模拟",
+      deviceId: null,
+      deviceName: null,
+      demoMode: true,
+      telemetryStale: false,
+      sensorValid: true,
+      powerOn: Boolean(simState.powerOn),
+      brightness: simState.brightness,
+      cct: simState.cct,
+      pidEnabled: Boolean(simState.pidEnabled),
+      targetLux: simState.targetLux,
+      currentLux: simState.currentLux,
+      mode: simState.pidEnabled ? "AUTO" : "MANUAL",
+      presence: true,
+    };
+  }
 
   function loadCheckedWires() {
     try {
@@ -2062,56 +2140,144 @@
 
   function updateOledCanvas() {
     if (!oledCtx) return;
+    const disp = getDisplayState();
     const ctx = oledCtx;
     ctx.fillStyle = "#040812";
     ctx.fillRect(0, 0, 256, 128);
     ctx.fillStyle = "#facc15";
-    ctx.font = "bold 20px Consolas";
-    ctx.fillText(`SL-v2  ${state.pidEnabled ? "AUTO-PID" : "MANUAL"}`, 10, 24);
+    ctx.font = "bold 18px Consolas";
+    const modeTag = disp.isCloud
+      ? (disp.hasData ? (disp.mode || (disp.pidEnabled ? "AUTO" : "MANUAL")) : "WAIT")
+      : (disp.pidEnabled ? "SIM-PID" : "SIM-MAN");
+    ctx.fillText(`${disp.isCloud ? "CLOUD" : "LOCAL"}  ${modeTag}`, 10, 24);
     ctx.fillRect(8, 30, 240, 2);
     ctx.fillStyle = "#38bdf8";
-    ctx.font = "bold 26px Consolas";
-    ctx.fillText(state.powerOn ? `${Math.round(state.currentLux)} Lux` : "STANDBY", 10, 64);
-    ctx.font = "18px Consolas";
+    ctx.font = "bold 24px Consolas";
+    if (!disp.hasData) {
+      ctx.fillText(disp.status === "offline" ? "OFFLINE" : "NO TELEM", 10, 64);
+    } else if (!disp.powerOn) {
+      ctx.fillText("STANDBY", 10, 64);
+    } else if (!disp.sensorValid || disp.currentLux === null) {
+      ctx.fillText("LUX: --", 10, 64);
+    } else {
+      ctx.fillText(`${Math.round(disp.currentLux)} Lux`, 10, 64);
+    }
+    ctx.font = "17px Consolas";
     ctx.fillStyle = "#93c5fd";
-    ctx.fillText(`BRT:${state.powerOn ? Math.round(state.brightness) : 0}%  ${state.cct}K`, 10, 94);
-    ctx.fillText(`RADAR:IN   WIFI:OK`, 10, 120);
+    const brtStr = !disp.hasData || disp.brightness === null ? "--" : `${disp.powerOn ? Math.round(disp.brightness) : 0}%`;
+    const cctStr = !disp.hasData || disp.cct === null ? "--" : `${Math.round(disp.cct)}K`;
+    ctx.fillText(`BRT:${brtStr}  ${cctStr}`, 10, 94);
+    const linkStr = disp.isCloud
+      ? (disp.telemetryStale ? "STALE" : (disp.connected ? "SYNC" : "DISC"))
+      : "SIM";
+    const radarStr = disp.presence === null ? "--" : (disp.presence ? "IN" : "OUT");
+    ctx.fillText(`RADAR:${radarStr}  ${linkStr}`, 10, 120);
     oledTexture.needsUpdate = true;
   }
 
+  function syncControlPanelFromDisplay() {
+    const disp = getDisplayState();
+    const canWrite = !disp.isCloud || cloudWriteAllowed;
+    const btnPower = document.getElementById("btnPower");
+    const sBright = document.getElementById("sliderBright");
+    const vBright = document.getElementById("valBright");
+    const sCct = document.getElementById("sliderCct");
+    const vCct = document.getElementById("valCct");
+    const btnPid = document.getElementById("btnPidSim");
+    const btnDisturb = document.getElementById("btnEnvDisturb");
+    const titleEl = document.getElementById("simPanelTitle");
+
+    if (titleEl) {
+      titleEl.textContent = disp.isCloud
+        ? `云端设备联动${disp.deviceId ? ` · ${disp.deviceId}` : ""}`
+        : "本地独立通电与 PID 模拟";
+    }
+    if (btnPower) {
+      btnPower.disabled = !canWrite;
+      btnPower.classList.toggle("active", Boolean(disp.powerOn));
+      btnPower.textContent = disp.powerOn === null
+        ? "○ 状态未知"
+        : (disp.powerOn ? "● 已通电点亮" : "○ 已关灯待机");
+    }
+    if (sBright) {
+      sBright.disabled = !canWrite;
+      if (document.activeElement !== sBright && disp.brightness !== null) {
+        sBright.value = Math.round(disp.brightness);
+      }
+    }
+    if (vBright) {
+      vBright.textContent = disp.brightness === null ? "—" : `${Math.round(disp.brightness)}%`;
+    }
+    if (sCct) {
+      sCct.disabled = !canWrite;
+      if (document.activeElement !== sCct && disp.cct !== null) {
+        sCct.value = Math.round(disp.cct);
+      }
+    }
+    if (vCct) {
+      vCct.textContent = disp.cct === null ? "—" : `${Math.round(disp.cct)} K`;
+    }
+    if (btnPid) {
+      btnPid.disabled = !canWrite;
+      btnPid.classList.toggle("active", Boolean(disp.pidEnabled));
+    }
+    if (btnDisturb) {
+      // FE03：云端模式禁止本地模拟环境光改写实测值
+      btnDisturb.disabled = disp.isCloud;
+      btnDisturb.title = disp.isCloud
+        ? "云端联动模式下已禁用本地环境光模拟，请切至「本地独立模拟」演练"
+        : "在本地独立模拟状态下测试环境光骤变与 PID 收敛";
+    }
+  }
+
   function updateLightingVisuals() {
-    const { r, g, b, alphaCool, alphaWarm } = cctToRgb(state.cct);
-    const brtRatio = state.powerOn ? state.brightness / 100 : 0;
-    const gammaRatio = Math.pow(brtRatio, 1.35);
+    const disp = getDisplayState();
+    const isOn = Boolean(disp.hasData && disp.powerOn);
+    const safeCct = disp.cct !== null ? disp.cct : 4200;
+    const safeBright = disp.brightness !== null ? disp.brightness : 0;
+    const { r, g, b, alphaCool, alphaWarm } = cctToRgb(safeCct);
+    const brtRatio = isOn ? Math.max(0, Math.min(1, safeBright / 100)) : 0;
+    const gammaRatio = Math.pow(brtRatio, 2.2);
     const col = new THREE.Color(r / 255, g / 255, b / 255);
 
     if (diffuserMat) {
       diffuserMat.emissive.copy(col);
-      diffuserMat.emissiveIntensity = state.powerOn ? 0.25 + gammaRatio * 2.1 : 0.02;
+      diffuserMat.emissiveIntensity = isOn ? 0.25 + Math.pow(brtRatio, 1.35) * 2.1 : 0.02;
     }
     if (beamMat) {
       beamMat.color.copy(col);
-      beamMat.opacity = state.powerOn ? (state.theme === "dark" ? 0.015 + gammaRatio * 0.065 : 0.008 + gammaRatio * 0.03) : 0;
+      beamMat.opacity = isOn ? (state.theme === "dark" ? 0.015 + Math.pow(brtRatio, 1.35) * 0.065 : 0.008 + Math.pow(brtRatio, 1.35) * 0.03) : 0;
     }
 
     lampSpot.color.copy(col);
-    lampSpot.intensity = state.powerOn ? 0.3 + gammaRatio * 3.6 : 0;
+    lampSpot.intensity = isOn ? 0.3 + Math.pow(brtRatio, 1.35) * 3.6 : 0;
 
-    const wDuty = brtRatio * alphaWarm;
-    const cDuty = brtRatio * alphaCool;
-    warmLedMeshes.forEach((m) => (m.emissiveIntensity = state.powerOn ? 0.15 + wDuty * 3.0 : 0.02));
-    coolLedMeshes.forEach((m) => (m.emissiveIntensity = state.powerOn ? 0.15 + cDuty * 3.0 : 0.02));
+    // 严格遵守冻结规范：先 Gamma 2.2 再按色温线性分配
+    const wDuty = gammaRatio * alphaWarm;
+    const cDuty = gammaRatio * alphaCool;
+    warmLedMeshes.forEach((m) => (m.emissiveIntensity = isOn ? 0.15 + wDuty * 3.0 : 0.02));
+    coolLedMeshes.forEach((m) => (m.emissiveIntensity = isOn ? 0.15 + cDuty * 3.0 : 0.02));
     mosLedMeshes.forEach((item) => {
       const d = item.id === "mos_warm" ? wDuty : cDuty;
-      item.mat.emissiveIntensity = state.powerOn ? 0.1 + d * 2.4 : 0.05;
+      item.mat.emissiveIntensity = isOn ? 0.1 + d * 2.4 : 0.05;
     });
-    if (ec11KnobGroup) ec11KnobGroup.rotation.y = -(state.brightness / 100) * Math.PI * 1.65;
+    if (ec11KnobGroup) ec11KnobGroup.rotation.y = -(safeBright / 100) * Math.PI * 1.65;
 
-    const wPct = Math.round(wDuty * 100);
-    const cPct = Math.round(cDuty * 100);
-    const watts = (state.powerOn ? 1.1 + brtRatio * 7.2 : 0.8).toFixed(1);
-    document.getElementById("telemetryStrip").textContent =
-      `LUX: ${Math.round(state.currentLux)} | W-PWM: ${wPct}% | C-PWM: ${cPct}% | ${watts}W`;
+    const strip = document.getElementById("telemetryStrip");
+    if (strip) {
+      const prefix = disp.isCloud
+        ? `[云端·${disp.deviceId || "未定"}·${disp.statusText}]`
+        : "[本地独立模拟]";
+      if (!disp.hasData) {
+        strip.textContent = `${prefix} LUX: — | W-PWM: — | C-PWM: — | —`;
+      } else {
+        const luxTxt = disp.currentLux === null ? "—" : `${Math.round(disp.currentLux)}`;
+        const wPct = Math.round(wDuty * 100);
+        const cPct = Math.round(cDuty * 100);
+        const watts = (isOn ? 1.1 + brtRatio * 7.2 : 0.8).toFixed(1);
+        strip.textContent = `${prefix} LUX: ${luxTxt} | W-PWM: ${wPct}% | C-PWM: ${cPct}% | ${watts}W`;
+      }
+    }
     updateOledCanvas();
   }
 
@@ -2560,40 +2726,75 @@
     };
   });
 
-  document.getElementById("btnPower").onclick = (e) => {
-    state.powerOn = !state.powerOn;
-    e.currentTarget.classList.toggle("active", state.powerOn);
-    e.currentTarget.textContent = state.powerOn ? "● 已通电点亮" : "○ 已关灯待机";
+  document.getElementById("btnPower").onclick = () => {
+    if (state.controlMode === "cloud") {
+      if (cloudControlHandler) {
+        const nextPower = !Boolean(cloudState.powerOn);
+        cloudControlHandler({ power: nextPower }, nextPower ? "开灯" : "关灯");
+      }
+      return;
+    }
+    simState.powerOn = !simState.powerOn;
+    syncControlPanelFromDisplay();
     updateLightingVisuals();
   };
 
   document.getElementById("sliderBright").oninput = (e) => {
-    state.pidEnabled = false;
-    document.getElementById("btnPidSim").classList.remove("active");
-    state.brightness = Number(e.target.value);
-    document.getElementById("valBright").textContent = `${state.brightness}%`;
+    const val = Number(e.target.value);
+    if (state.controlMode === "cloud") {
+      document.getElementById("valBright").textContent = `${val}%`;
+      return;
+    }
+    simState.pidEnabled = false;
+    simState.brightness = val;
+    syncControlPanelFromDisplay();
     updateLightingVisuals();
+  };
+
+  document.getElementById("sliderBright").onchange = (e) => {
+    if (state.controlMode === "cloud" && cloudControlHandler) {
+      cloudControlHandler({ brightness: Number(e.target.value) }, "亮度调节");
+    }
   };
 
   document.getElementById("sliderCct").oninput = (e) => {
-    state.cct = Number(e.target.value);
-    document.getElementById("valCct").textContent = `${state.cct} K`;
+    const val = Number(e.target.value);
+    if (state.controlMode === "cloud") {
+      document.getElementById("valCct").textContent = `${val} K`;
+      return;
+    }
+    simState.cct = val;
+    syncControlPanelFromDisplay();
     updateLightingVisuals();
   };
 
-  document.getElementById("btnPidSim").onclick = (e) => {
-    state.pidEnabled = !state.pidEnabled;
-    e.currentTarget.classList.toggle("active", state.pidEnabled);
-    updateOledCanvas();
+  document.getElementById("sliderCct").onchange = (e) => {
+    if (state.controlMode === "cloud" && cloudControlHandler) {
+      cloudControlHandler({ cct: Number(e.target.value) }, "色温调节");
+    }
+  };
+
+  document.getElementById("btnPidSim").onclick = () => {
+    if (state.controlMode === "cloud") {
+      if (cloudControlHandler) {
+        const nextAuto = !Boolean(cloudState.pidEnabled);
+        cloudControlHandler({ mode: nextAuto ? "AUTO" : "MANUAL" }, nextAuto ? "开启恒照度" : "切回手动模式");
+      }
+      return;
+    }
+    simState.pidEnabled = !simState.pidEnabled;
+    syncControlPanelFromDisplay();
+    updateLightingVisuals();
   };
 
   let darkPhase = false;
   document.getElementById("btnEnvDisturb").onclick = (e) => {
+    if (state.controlMode === "cloud") return;
     darkPhase = !darkPhase;
-    state.ambientLux = darkPhase ? 35 : 240;
-    state.pidEnabled = true;
-    document.getElementById("btnPidSim").classList.add("active");
+    simState.ambientLux = darkPhase ? 35 : 240;
+    simState.pidEnabled = true;
     e.currentTarget.textContent = darkPhase ? "☀️ 模拟拉窗帘变亮" : "🌙 模拟环境骤暗";
+    syncControlPanelFromDisplay();
   };
 
   document.getElementById("btnRadarWave").onclick = (e) => {
@@ -2652,6 +2853,25 @@
   let lastPidTick = 0;
   let lastExplodeHidden = false;
 
+  function runLocalPidStep() {
+    // FE03：仅在本地独立模拟模式下允许运行本地 PID，严禁修改云端实测数据
+    if (state.controlMode !== "local_sim") return false;
+    const lampContrib = simState.powerOn ? simState.brightness * 4.85 : 0;
+    simState.currentLux += (simState.ambientLux + lampContrib - simState.currentLux) * 0.35;
+    if (simState.powerOn && simState.pidEnabled) {
+      const err = simState.targetLux - simState.currentLux;
+      if (Math.abs(err) >= 15) {
+        simState.brightness = Math.max(5, Math.min(100, simState.brightness + err * 0.045));
+        const sBright = document.getElementById("sliderBright");
+        const vBright = document.getElementById("valBright");
+        if (sBright && document.activeElement !== sBright) sBright.value = Math.round(simState.brightness);
+        if (vBright) vBright.textContent = `${Math.round(simState.brightness)}%`;
+      }
+    }
+    updateLightingVisuals();
+    return true;
+  }
+
   function animate(now) {
     requestAnimationFrame(animate);
     const dt = 0.016;
@@ -2686,17 +2906,7 @@
 
     if (now - lastPidTick > 120) {
       lastPidTick = now;
-      const lampContrib = state.powerOn ? state.brightness * 4.85 : 0;
-      state.currentLux += (state.ambientLux + lampContrib - state.currentLux) * 0.35;
-      if (state.powerOn && state.pidEnabled) {
-        const err = state.targetLux - state.currentLux;
-        if (Math.abs(err) >= 15) {
-          state.brightness = Math.max(5, Math.min(100, state.brightness + err * 0.045));
-          document.getElementById("sliderBright").value = Math.round(state.brightness);
-          document.getElementById("valBright").textContent = `${Math.round(state.brightness)}%`;
-        }
-      }
-      updateLightingVisuals();
+      runLocalPidStep();
     }
 
     if (state.radarWave) {
@@ -2709,14 +2919,15 @@
       });
     }
 
-    const showFlowNow = state.currentFlow && state.powerOn && state.showWires && !isExplodeHidden;
+    const dispNow = getDisplayState();
+    const showFlowNow = state.currentFlow && Boolean(dispNow.hasData && dispNow.powerOn) && state.showWires && !isExplodeHidden;
     flowParticles.forEach((fp) => {
       const match = state.selectedWireId
         ? fp.wireId === state.selectedWireId
         : state.wireFilter === "all" || state.wireFilter === fp.cat;
       fp.mesh.visible = showFlowNow && match;
       if (fp.mesh.visible) {
-        const mul = fp.cat === "pwm" ? 0.4 + (state.brightness / 100) * 1.3 : 0.85;
+        const mul = fp.cat === "pwm" ? 0.4 + ((dispNow.brightness || 0) / 100) * 1.3 : 0.85;
         fp.t = (fp.t + dt * fp.speed * mul) % 1;
         fp.curve.getPointAt(fp.t, fp.mesh.position);
       }
@@ -2764,9 +2975,26 @@
     camera,
     controls,
     state,
+    simState,
+    cloudState,
     partsRegistry,
     applyXray,
+    getDisplayState,
+    syncControlPanelFromDisplay,
     updateLightingVisuals,
+    runLocalPidStep,
+    setControlMode(mode) {
+      state.controlMode = mode === "cloud" ? "cloud" : "local_sim";
+      syncControlPanelFromDisplay();
+      updateLightingVisuals();
+    },
+    setCloudWriteAllowed(allowed) {
+      cloudWriteAllowed = Boolean(allowed);
+      syncControlPanelFromDisplay();
+    },
+    setCloudControlHandler(fn) {
+      cloudControlHandler = typeof fn === "function" ? fn : null;
+    },
     setExplodeTarget,
     flyTo,
   };
@@ -2776,6 +3004,7 @@
   renderWiringChecklist();
   applyXray(true);
   refreshWireVisuals();
+  syncControlPanelFromDisplay();
   updateLightingVisuals();
   requestAnimationFrame(animate);
 })();
