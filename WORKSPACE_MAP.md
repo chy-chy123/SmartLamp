@@ -6,6 +6,14 @@
 
 ---
 
+## 2026-12-19 Phase 1.1 前端专项整改（`frontend-phase11`，待 Codex 独立交叉终审）
+
+基于 `backend@b373609` 切出独立分支 `frontend-phase11` 完成 R1/R2/R3 前端专项闭环整改与真实浏览器全链路联调，详见 [REPORT_PHASE11_FRONTEND_20261219](docs/REPORT_PHASE11_FRONTEND_20261219.md)。本轮未修改任何后端/测试/固件/正式 STL/PCB 资产，暂未合入 `main`、未推送。
+
+- `static/js/smartlamp.js`、`static/js/hub_cloud.js`、`hardware/3d_viewer/cad_entity_bridge.js`（R1）：引入统一写入上下文（`deviceId` + `deviceEpoch` + 操作令牌）与 409 冲突恢复锁，移除旧接口去 `device_id` 降级重试；全部 6 处配置写入口统一附 `?v=2&device_id=...`，校验 catch/finally/409 恢复回调代数，区分配置持久化、设备确认与部分生效（含连续请求中途切灯及 502/503/504）；3D 页面严格保留 URL 目标绑定语义，409 进入 `mismatch` 只读态绝不静默切灯。
+- `static/js/client_vision.js`（R2 + R3）：`crypto.randomUUID()` 跨页面唯一 `source_id` 与每源从 `0` 严格递增 `frame_id`；`BroadcastChannel` + `localStorage` 跨标签摄像头控制权协调（旧页礼让停机不后台重抢）；摄像头与手动调试硬互斥、切灯/409 清理停止；严格 `rVFC` 新帧判定（支持 `rVFC` 时不回退看 `currentTime`）；原始推理会话令牌过滤迟到 `onResults`；推理输入同步冻结离屏不可变 `Canvas`，仅凭响应实际 `event_id` 按需编码上传（≤2 MiB）并有界释放缓存。
+- 实证留档：`archive/temp/phase11_frontend_b373609/`（隔离夹具、整改前后性能实测 `perf_before.json`/`perf_after.json`、R1 与 R2/R3 全量真浏览器联调报告与截图）。全量回归 `node --check` 5/5、`check_project.py` exit 0、`pytest` 134 passed + 11 subtests、`unittest` 55 OK。
+
 ## 2026-12-19 Phase 1.1 后端补充整改（backend，待前端联验）
 
 原终审的通过结论仅限原覆盖场景。R1 跨标签配置误控、R2 重载来源冲突、R3 触发帧抓拍需按 [前端联验工单](docs/WORKORDER_PHASE11_FRONTEND_20261219.md) 复测。前端未配套前，云网关或多设备的无目标配置写会返回 409；旧页面重复使用同一来源的小帧号仍会被去重。暂不作为整机放行依据。
@@ -171,8 +179,9 @@ SmartLamp/
 | `archive/backups/SmartLamp_before_audit_hardening_20261219.zip` | 2026-12-19 发审前全库魔鬼审计加固前完整备份 | **已归档** | 自动/规范轮转 |
 | `archive/backups/SmartLamp_before_phase1_reliability_20261219.zip` | 第一阶段后端整改前备份（175 项，含本地私有资料，禁止外发） | **本轮已归档** | 自动/规范轮转 |
 | `archive/backups/SmartLamp_before_fe_stage1_20261219.zip` | 第一阶段前端加固前备份 | 已归档 | 自动/规范轮转 |
-| `backups/SmartLamp_before_phase1_merge_20261219.zip` | 2026-12-19 第一阶段双线合流前完整备份（154 项，SHA256 `80c71aa9...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
-| `backups/SmartLamp_before_phase11_backend_20261219.zip` | Phase 1.1 后端改前 142 个 Git 跟踪文件（`09b41ee9...`，最新第 1 新） | **保留（限额 2 份内）** | Codex |
+| `archive/backups/SmartLamp_before_phase1_merge_20261219.zip` | 2026-12-19 第一阶段双线合流前完整备份（154 项，SHA256 `80c71aa9...`，本轮按双留存规则轮转归档） | **已归档** | 自动/规范轮转 |
+| `backups/SmartLamp_before_phase11_backend_20261219.zip` | Phase 1.1 后端改前 142 个 Git 跟踪文件（`09b41ee9...`，最近第 2 新） | **保留（限额 2 份内）** | Codex |
+| `backups/SmartLamp_before_phase11_frontend_20261219.zip` | Phase 1.1 前端改前 `b373609` 全量跟踪文件归档（SHA256 `A09784C5...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
 | `archive/backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

@@ -367,8 +367,8 @@
             try {
                 await api().requestJson(`/api/devices/${encodeURIComponent(selectedActionDevice.id)}`, { method: "DELETE" });
                 closeActionModal();
-                api().render(await api().requestJson("/api/state?v=2"));
-                api().toast("设备已删除");
+                await api().startLiveSync();
+                api().toast("设备已删除，已重新校准当前目标");
             } catch (err) {
                 api().toast(err.message || "无法删除设备");
             }
