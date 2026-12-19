@@ -252,6 +252,26 @@ def test_v3_async_concurrent_and_cooldown(pair,monkeypatch):
     notify.assert_called_once()
 
 
+def test_v3_early_timeout_then_immediate_attach_only_archives(monkeypatch):
+    from backend.alarm_photos import AlarmPhotos
+
+    photos = AlarmPhotos()
+    owner = ('client', 'lamp-main')
+    key, capture = photos.issue(owner)
+    # The wait times out while the monotonic clock still shows 1 ms left.
+    monkeypatch.setattr('backend.alarm_photos.monotonic', lambda: capture.created + 1.999)
+    monkeypatch.setattr(capture.ready, 'wait', Mock(return_value=False))
+    save = Mock(return_value='/static/snapshots/late.jpg')
+    publish = Mock()
+
+    assert capture.notification_url() is None
+    assert photos.attach(key, owner, save, publish) == save.return_value
+    save.assert_called_once_with()
+    publish.assert_not_called()
+    assert capture.url is None
+    assert not capture.ready.is_set()
+
+
 def test_v3_missing_then_late(pair,monkeypatch):
     a,_,s,sa,ra,_,_ = pair
     s['device'].start()
