@@ -3,7 +3,8 @@
 
     const $ = (selector, root = document) => root.querySelector(selector);
     const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-    const stateUrl = "/api/state";
+    const stateUrl = "/api/state?v=2";
+    const streamUrl = "/api/stream?v=2";
     const TELEMETRY_STALE_SEC = 5.0;
 
     const GESTURE_LABELS = {
@@ -59,6 +60,7 @@
     let lastCameraReady = null;
     let lastLoadedSnapshotUrl = null;
     let lastControlFeedback = "";
+    let legacyLampRejectsDeviceId = false;
 
     function toast(message) {
         const node = $("#toast");
@@ -111,8 +113,61 @@
         return requestJson(url, { method: "POST", body: JSON.stringify(payload) });
     }
 
+    function handleDeviceMismatch409(body) {
+        cancelPendingDeviceWork();
+        setControlFeedback("设备选择已变化（409），已刷新当前目标状态", "warn");
+        toast("设备选择已变化（409），已取消本次控制并刷新当前目标");
+        if (body?.state) {
+            render(body.state);
+        } else {
+            requestJson(stateUrl).then((fresh) => render(fresh)).catch(() => {});
+        }
+    }
+
+    // 统一控制写请求：附带当前已确认 device_id，兼容旧版 /api/lamp 400 白名单，准确处理 409 与 502/503/504
+    async function postControl(url, payload, actionName, epoch = deviceEpoch) {
+        const isLampEndpoint = url.startsWith("/api/lamp");
+        const targetUrl = url.includes("?") ? url : `${url}?v=2`;
+        const send = (includeDeviceId) => {
+            const body = { ...payload };
+            if (includeDeviceId && currentDeviceId) {
+                body.device_id = currentDeviceId;
+            }
+            return post(targetUrl, body);
+        };
+        try {
+            const includeId = !(isLampEndpoint && legacyLampRejectsDeviceId);
+            return await send(includeId);
+        } catch (error) {
+            if (
+                isLampEndpoint &&
+                !legacyLampRejectsDeviceId &&
+                error?.status === 400 &&
+                String(error?.message || "").includes("valid lamp fields")
+            ) {
+                legacyLampRejectsDeviceId = true;
+                return await send(false);
+            }
+            if (error?.status === 409) {
+                handleDeviceMismatch409(error.body);
+                throw error;
+            }
+            if (error?.body?.state && epoch === deviceEpoch) {
+                render(error.body.state, { expectedEpoch: epoch });
+            }
+            if (error?.body?.result?.status) {
+                const fb = describeCommandFeedback(error.body, actionName);
+                setControlFeedback(fb.text, fb.level);
+                toast(fb.text);
+                error._feedbackHandled = true;
+            }
+            throw error;
+        }
+    }
+
     function reportError(error) {
         console.error("[SmartLamp]", error);
+        if (error?._feedbackHandled || error?.status === 409) return;
         const msg = error?.message || "操作失败";
         setControlFeedback(`失败：${msg}`, "err");
         toast(msg);
@@ -183,22 +238,94 @@
         return typeof val === "number" && Number.isFinite(val);
     }
 
-    // 评估当前设备链路与遥测有效性（FE07）
+    // 评估当前设备链路与遥测有效性（FE07 / C4 + F1：优先读取 state.quality，保留旧后端兜底）
     function assessTelemetryState(state) {
         const links = state?.links || {};
         const lamp = state?.lamp || {};
+        const quality = state && typeof state.quality === "object" && state.quality ? state.quality : null;
+        const allLampFieldsNull =
+            lamp.power === null &&
+            lamp.brightness === null &&
+            lamp.cct === null &&
+            lamp.current_lux === null &&
+            lamp.mode === null;
+
+        if (quality) {
+            if (quality.source === "demo") {
+                return {
+                    kind: "demo",
+                    label: "离线仿真",
+                    dot: "warn",
+                    telemetryTrusted: !allLampFieldsNull,
+                    sensorValid: quality.lux_valid !== false
+                };
+            }
+            if (quality.source === "offline") {
+                return {
+                    kind: "offline",
+                    label: "设备离线",
+                    dot: "err",
+                    telemetryTrusted: false,
+                    sensorValid: false
+                };
+            }
+            if (quality.fresh === false) {
+                if (allLampFieldsNull || quality.mcu_ack === false) {
+                    return {
+                        kind: "awaiting_telemetry",
+                        label: "网关在线 · 等待首帧",
+                        dot: "warn",
+                        telemetryTrusted: false,
+                        sensorValid: false
+                    };
+                }
+                return {
+                    kind: "stale",
+                    label: "真机在线 · 遥测过期",
+                    dot: "err",
+                    telemetryTrusted: false,
+                    sensorValid: quality.lux_valid !== false
+                };
+            }
+            if (quality.lux_valid === false) {
+                return {
+                    kind: "sensor_fault",
+                    label: "真机在线 · 传感器失效",
+                    dot: "err",
+                    telemetryTrusted: !allLampFieldsNull,
+                    sensorValid: false
+                };
+            }
+            if (allLampFieldsNull) {
+                return {
+                    kind: "awaiting_telemetry",
+                    label: "网关在线 · 等待首帧",
+                    dot: "warn",
+                    telemetryTrusted: false,
+                    sensorValid: false
+                };
+            }
+            return {
+                kind: "live",
+                label: "真机在线 · 遥测正常",
+                dot: "ok",
+                telemetryTrusted: true,
+                sensorValid: true
+            };
+        }
+
         const isDemo = Boolean(links.demo_mode || links.active_transport === "demo");
         if (isDemo) {
             return {
                 kind: "demo",
                 label: "离线仿真",
                 dot: "warn",
-                telemetryTrusted: true,
+                telemetryTrusted: !allLampFieldsNull,
                 sensorValid: true
             };
         }
         const hasTelTime = links.mcu_last_telemetry_at !== null && links.mcu_last_telemetry_at !== undefined;
-        if (!hasTelTime || links.telemetry_valid === false || lamp.telemetry_ready === false) {
+        if (allLampFieldsNull || !hasTelTime || links.telemetry_valid === false || lamp.telemetry_ready === false) {
             return {
                 kind: "awaiting_telemetry",
                 label: "网关在线 · 等待首帧",
@@ -237,24 +364,31 @@
         };
     }
 
-    // 解析后端命令回执，绝不凭历史 mcu_last_ack 冒充本次成功（FE07）
+    // 解析后端命令回执（FE07 / C2：优先解析 result.status 五态+未发送，向下兼容旧字段）
     function describeCommandFeedback(result, actionName) {
+        const resObj = result?.result || null;
         const delivery = result?.delivery || result?.command_result || null;
-        const status = result?.command_status || delivery?.status || null;
-        if (status === "rejected" || result?.rejected === true) {
-            return { level: "err", text: `${actionName}被设备拒绝：${delivery?.error || result?.error || "ERR"}` };
-        }
-        if (status === "timeout" || status === "unknown" || result?.timeout === true) {
-            return { level: "warn", text: `${actionName}超时，执行结果未知，请观察最新遥测` };
-        }
-        if (status === "partial" || result?.partial === true) {
-            return { level: "warn", text: `${actionName}部分字段执行成功，请核对当前状态` };
-        }
+        const status = resObj?.status || result?.command_status || delivery?.status || null;
         if (status === "confirmed" || result?.confirmed === true) {
             return { level: "ok", text: `${actionName}已获设备确认` };
         }
+        if (status === "simulated") {
+            return { level: "info", text: `${actionName}已在仿真模式执行` };
+        }
+        if (status === "rejected" || result?.rejected === true) {
+            return { level: "err", text: `${actionName}被设备拒绝：${result?.error || resObj?.error || delivery?.error || "ERR"}` };
+        }
+        if (status === "partial" || result?.partial === true) {
+            return { level: "warn", text: `${actionName}部分命令确认，请核对最新状态` };
+        }
+        if (status === "unknown" || status === "timeout" || result?.timeout === true) {
+            return { level: "warn", text: `${actionName}应答超时或中断，执行结果未知，请观察最新遥测` };
+        }
+        if (status === "not_sent") {
+            return { level: "err", text: `${actionName}未发送：目标设备不可用` };
+        }
         const isDemo = Boolean((result?.state || latestState)?.links?.demo_mode);
-        if (isDemo || status === "simulated") {
+        if (isDemo) {
             return { level: "info", text: `${actionName}已在仿真模式更新` };
         }
         return { level: "warn", text: `${actionName}已提交（待设备回执确认）` };
@@ -314,7 +448,7 @@
 
     function updateLampVisual(lamp, telState) {
         if (!lamp) return;
-        const awaitingFirst = telState.kind === "awaiting_telemetry";
+        const awaitingFirst = telState.kind === "awaiting_telemetry" || telState.kind === "offline";
         const rawBright = hasFiniteNumber(lamp.brightness) ? lamp.brightness : null;
         const rawCct = hasFiniteNumber(lamp.cct) ? lamp.cct : null;
         const rawLux = hasFiniteNumber(lamp.current_lux) ? lamp.current_lux : null;
@@ -358,7 +492,7 @@
             }
         }
         if ($("#lampModeChip")) {
-            $("#lampModeChip").textContent = awaitingFirst ? "待首帧" : (lamp.mode || "—");
+            $("#lampModeChip").textContent = telState.kind === "offline" ? "离线" : (awaitingFirst ? "待首帧" : (lamp.mode || "—"));
         }
         if ($("#metricLux")) {
             if (awaitingFirst || !telState.sensorValid || rawLux === null) {
@@ -368,7 +502,9 @@
             }
         }
         if ($("#metricLuxSub")) {
-            if (awaitingFirst) {
+            if (telState.kind === "offline") {
+                $("#metricLuxSub").textContent = "设备当前离线，暂无实测读数";
+            } else if (awaitingFirst) {
                 $("#metricLuxSub").textContent = "等待 MCU 首帧遥测";
             } else if (telState.kind === "stale") {
                 $("#metricLuxSub").textContent = `遥测已过期 · 目标 ${rawTargetLux ?? "—"} Lux`;
@@ -893,6 +1029,9 @@
 
     function render(state, options = {}) {
         if (!state) return;
+        if ("quality" in state) {
+            legacyLampRejectsDeviceId = false;
+        }
         const { expectedEpoch = null } = options;
         if (expectedEpoch !== null && expectedEpoch !== deviceEpoch) {
             // 丢弃切灯前在途请求的迟到响应（FE02）
@@ -964,6 +1103,9 @@
         pollInFlight = true;
         try {
             const result = await requestJson(stateUrl);
+        if (result && typeof result === "object") {
+            legacyLampRejectsDeviceId = !("quality" in result);
+        }
             if (epoch !== syncEpoch) return;
             render(result);
             if (streamMode !== "sse") setStreamStatus("polling");
@@ -1068,7 +1210,7 @@
         }
         setStreamStatus("connecting");
         armStreamWatchdog(epoch);
-        eventSource = new EventSource("/api/stream");
+        eventSource = new EventSource(streamUrl);
         eventSource.onopen = () => {
             if (epoch !== syncEpoch) return;
             stopPollingFallback();
@@ -1183,7 +1325,7 @@
                 await post("/api/vision/config", { interaction_mode: "manual" });
             }
             if (expectedEpoch !== deviceEpoch) return;
-            const result = await post("/api/lamp", SCENES[scene]);
+            const result = await postControl("/api/lamp", SCENES[scene], "场景切换", expectedEpoch);
             if (expectedEpoch !== deviceEpoch) return;
             render(result.state, { expectedEpoch });
             const fb = describeCommandFeedback(result, "场景切换");
@@ -1257,7 +1399,7 @@
                     await post("/api/vision/config", { interaction_mode: "manual" });
                 }
                 if (epoch !== deviceEpoch) return;
-                const result = await post("/api/lamp", { brightness: Number($("#brightSlider").value) });
+                const result = await postControl("/api/lamp", { brightness: Number($("#brightSlider").value) }, "亮度调节", epoch);
                 if (epoch !== deviceEpoch) return;
                 sliderLockUntil.brightSlider = Date.now() + 200;
                 render(result.state, { expectedEpoch: epoch });
@@ -1274,7 +1416,7 @@
             const epoch = deviceEpoch;
             sliderLockUntil.cctSlider = Date.now() + 1400;
             try {
-                const result = await post("/api/lamp", { cct: Number($("#cctSlider").value) });
+                const result = await postControl("/api/lamp", { cct: Number($("#cctSlider").value) }, "色温调节", epoch);
                 if (epoch !== deviceEpoch) return;
                 sliderLockUntil.cctSlider = Date.now() + 200;
                 render(result.state, { expectedEpoch: epoch });
@@ -1291,7 +1433,7 @@
             const epoch = deviceEpoch;
             sliderLockUntil.targetLuxSlider = Date.now() + 1400;
             try {
-                const result = await post("/api/lamp", { target_lux: Number($("#targetLuxSlider").value) });
+                const result = await postControl("/api/lamp", { target_lux: Number($("#targetLuxSlider").value) }, "目标照度设定", epoch);
                 if (epoch !== deviceEpoch) return;
                 sliderLockUntil.targetLuxSlider = Date.now() + 200;
                 render(result.state, { expectedEpoch: epoch });
@@ -1314,7 +1456,7 @@
                 } else if (latestState?.vision?.interaction_mode === "auto") {
                     result = await post("/api/vision/config", { interaction_mode: "manual" });
                 } else {
-                    result = await post("/api/lamp", { mode: "MANUAL" });
+                    result = await postControl("/api/lamp", { mode: "MANUAL" }, "切换手动模式", epoch);
                 }
                 if (epoch !== deviceEpoch) return;
                 const fresh = await requestJson(stateUrl);
@@ -1332,7 +1474,7 @@
             const epoch = deviceEpoch;
             const nextPower = !latestState.lamp.power;
             try {
-                const result = await post("/api/lamp", { power: nextPower });
+                const result = await postControl("/api/lamp", { power: nextPower }, nextPower ? "开灯" : "关灯", epoch);
                 if (epoch !== deviceEpoch) return;
                 render(result.state, { expectedEpoch: epoch });
                 const fb = describeCommandFeedback(result, nextPower ? "开灯" : "关灯");
@@ -1347,7 +1489,7 @@
             if (!guardWritable()) return;
             const epoch = deviceEpoch;
             try {
-                const result = await post("/api/lamp", { power: false });
+                const result = await postControl("/api/lamp", { power: false }, "关灯", epoch);
                 if (epoch !== deviceEpoch) return;
                 render(result.state, { expectedEpoch: epoch });
                 const fb = describeCommandFeedback(result, "关灯");
@@ -1469,6 +1611,7 @@
         $("#snapshotBtn")?.addEventListener("click", async () => {
             try {
                 const payload = {};
+                if (currentDeviceId) payload.device_id = currentDeviceId;
                 if (window.SmartLampClientVision?.isReady?.()) {
                     const b64 = window.SmartLampClientVision.captureSnapshotBase64();
                     if (b64) payload.image_base64 = b64;
@@ -1477,6 +1620,10 @@
                 toast(`抓拍已保存：${result.url}`);
                 await loadSnapshots();
             } catch (error) {
+                if (error?.status === 409) {
+                    handleDeviceMismatch409(error.body);
+                    return;
+                }
                 reportError(error);
             }
         });
@@ -1548,11 +1695,12 @@
     async function setSecurity(armed) {
         if (!guardWritable()) return;
         const epoch = deviceEpoch;
+        const label = armed ? "开启布防" : "撤防";
         try {
-            const result = await post("/api/security", { armed });
+            const result = await postControl("/api/security", { armed }, label, epoch);
             if (epoch !== deviceEpoch) return;
             if (result.state) render(result.state, { expectedEpoch: epoch });
-            const fb = describeCommandFeedback(result, armed ? "开启布防" : "撤防");
+            const fb = describeCommandFeedback(result, label);
             setControlFeedback(fb.text, fb.level);
             toast(fb.text);
         } catch (error) {
@@ -1563,15 +1711,16 @@
     async function setAlarm(active) {
         if (!guardWritable()) return;
         const epoch = deviceEpoch;
+        const label = active ? "报警触发" : "报警解除";
         try {
-            const result = await post("/api/alarm", { active, reason: "Web 控制台手动报警" });
+            const result = await postControl("/api/alarm", { active, reason: "Web 控制台手动报警" }, label, epoch);
             if (epoch !== deviceEpoch) return;
             if (result.state) render(result.state, { expectedEpoch: epoch });
             if (result.cooldown) {
                 setControlFeedback("报警冷却中，未重复推送", "warn");
                 toast("报警冷却中，未重复推送");
             } else {
-                const fb = describeCommandFeedback(result, active ? "报警触发" : "报警解除");
+                const fb = describeCommandFeedback(result, label);
                 setControlFeedback(fb.text, fb.level);
                 toast(fb.text);
             }
@@ -1638,6 +1787,9 @@
         try {
             const state = await requestJson(stateUrl);
             if (epoch !== syncEpoch) return;
+            if (state && typeof state === "object") {
+                legacyLampRejectsDeviceId = !("quality" in state);
+            }
             render(state);
         } catch (error) {
             if (epoch !== syncEpoch) return;
@@ -1705,6 +1857,8 @@
                 }
             },
             getLatestState: () => latestState,
+            getConfirmedDeviceId: () => currentDeviceId,
+            handleDeviceMismatch409,
             getLastControlFeedback: () => lastControlFeedback,
             loadSnapshots,
             loadConfig

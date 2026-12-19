@@ -304,7 +304,7 @@
                 const res = await api().post("/api/devices", payload);
                 api().toast(`已添加设备：${res.device.name}`);
                 showTokenResult(res.esp32_config_snippet);
-                api().render(await api().requestJson("/api/state"));
+                api().render(await api().requestJson("/api/state?v=2"));
             } catch (err) {
                 api().toast(err.message || "创建设备失败");
             }
@@ -341,7 +341,7 @@
                     body: JSON.stringify({ name: nextName.trim() })
                 });
                 closeActionModal();
-                api().render(await api().requestJson("/api/state"));
+                api().render(await api().requestJson("/api/state?v=2"));
                 api().toast("设备名称已更新");
             } catch (err) {
                 api().toast(err.message || "重命名失败");
@@ -367,7 +367,7 @@
             try {
                 await api().requestJson(`/api/devices/${encodeURIComponent(selectedActionDevice.id)}`, { method: "DELETE" });
                 closeActionModal();
-                api().render(await api().requestJson("/api/state"));
+                api().render(await api().requestJson("/api/state?v=2"));
                 api().toast("设备已删除");
             } catch (err) {
                 api().toast(err.message || "无法删除设备");

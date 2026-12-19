@@ -330,6 +330,7 @@
   let sendingControl = false;
   let pendingWriteReleaseTimer = null;
   let lastWriteFeedback = "";
+  let legacyLampRejectsDeviceId = false;
 
   function clearTimers() {
     if (syncTimer) {
@@ -408,6 +409,9 @@
   }
 
   function applyCloudSnapshot(data) {
+    if (data && "quality" in data) {
+      legacyLampRejectsDeviceId = false;
+    }
     const links = data?.links || {};
     const lamp = data?.lamp || {};
     const devices = Array.isArray(data?.devices) ? data.devices : [];
@@ -431,19 +435,69 @@
       }
     }
 
-    const isDemo = Boolean(links.demo_mode || links.active_transport === "demo");
-    const hasTelTime = links.mcu_last_telemetry_at !== null && links.mcu_last_telemetry_at !== undefined;
-    const telemetryReady = isDemo || (hasTelTime && links.telemetry_valid !== false && lamp.telemetry_ready !== false);
-    const staleByAge =
-      !isDemo &&
-      telemetryReady &&
-      typeof data?.timestamp === "number" &&
-      Number.isFinite(Number(links.mcu_last_telemetry_at)) &&
-      data.timestamp - Number(links.mcu_last_telemetry_at) > TELEMETRY_STALE_SEC;
-    const telemetryStale = !isDemo && (links.telemetry_stale === true || staleByAge);
-    const sensorValid = !(links.sensor_fault === true || lamp.sensor_valid === false);
+    // C4 + F1 契约：优先读取 state.quality，保留旧后端 mcu_last_telemetry_at 兜底
+    const quality = data && typeof data.quality === "object" && data.quality ? data.quality : null;
+    const allLampFieldsNull =
+      lamp.power === null &&
+      lamp.brightness === null &&
+      lamp.cct === null &&
+      lamp.current_lux === null &&
+      lamp.mode === null;
 
-    cloudState.connected = true;
+    let isDemo = false;
+    let telemetryReady = false;
+    let telemetryStale = false;
+    let sensorValid = true;
+    let statusText = "同步中";
+
+    if (quality) {
+      isDemo = quality.source === "demo";
+      if (isDemo) {
+        telemetryReady = !allLampFieldsNull;
+        telemetryStale = false;
+        sensorValid = quality.lux_valid !== false;
+        statusText = "云端仿真模式";
+      } else if (quality.source === "offline") {
+        telemetryReady = false;
+        telemetryStale = false;
+        sensorValid = false;
+        statusText = "设备离线";
+      } else if (quality.fresh === false) {
+        telemetryReady = !allLampFieldsNull;
+        telemetryStale = telemetryReady;
+        sensorValid = quality.lux_valid !== false;
+        statusText = allLampFieldsNull ? "网关在线 · 等待首帧" : "遥测已过期";
+      } else if (quality.lux_valid === false) {
+        telemetryReady = !allLampFieldsNull;
+        telemetryStale = false;
+        sensorValid = false;
+        statusText = "传感器故障(BH1750)";
+      } else {
+        telemetryReady = !allLampFieldsNull;
+        telemetryStale = false;
+        sensorValid = true;
+        statusText = telemetryReady ? "真机实测同步" : "网关在线 · 等待首帧";
+      }
+    } else {
+      isDemo = Boolean(links.demo_mode || links.active_transport === "demo");
+      const hasTelTime = links.mcu_last_telemetry_at !== null && links.mcu_last_telemetry_at !== undefined;
+      telemetryReady = !allLampFieldsNull && (isDemo || (hasTelTime && links.telemetry_valid !== false && lamp.telemetry_ready !== false));
+      const staleByAge =
+        !isDemo &&
+        telemetryReady &&
+        typeof data?.timestamp === "number" &&
+        Number.isFinite(Number(links.mcu_last_telemetry_at)) &&
+        data.timestamp - Number(links.mcu_last_telemetry_at) > TELEMETRY_STALE_SEC;
+      telemetryStale = !isDemo && (links.telemetry_stale === true || staleByAge);
+      sensorValid = !(links.sensor_fault === true || lamp.sensor_valid === false);
+      statusText = isDemo
+        ? "云端仿真模式"
+        : (!telemetryReady
+            ? "网关在线 · 等待首帧"
+            : (telemetryStale ? "遥测已过期" : (!sensorValid ? "传感器异常" : "真机实测同步")));
+    }
+
+    cloudState.connected = quality ? quality.source !== "offline" : true;
     cloudState.deviceId = activeId;
     cloudState.deviceName = observedGlobalDeviceName;
     cloudState.demoMode = isDemo;
@@ -451,11 +505,7 @@
     cloudState.telemetryStale = telemetryStale;
     cloudState.sensorValid = sensorValid;
     cloudState.status = targetState;
-    cloudState.statusText = isDemo
-      ? "云端仿真模式"
-      : (!telemetryReady
-          ? "网关在线 · 等待首帧"
-          : (telemetryStale ? "遥测已过期" : (!sensorValid ? "传感器异常" : "真机实测同步")));
+    cloudState.statusText = statusText;
 
     if (telemetryReady) {
       cloudState.powerOn = typeof lamp.power === "boolean" ? lamp.power : null;
@@ -487,7 +537,7 @@
     if (!cloudSyncEnabled || sendingControl || epoch !== bridgeEpoch) return;
     if (targetState === "auth_required" || targetState === "error" || targetState === "mismatch") return;
     try {
-      const res = await fetch("/api/state");
+      const res = await fetch("/api/state?v=2");
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return;
       if (res.status === 401) {
         targetState = "auth_required";
@@ -511,6 +561,7 @@
       const data = await res.json();
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return;
       if (!data || !data.lamp) return;
+      legacyLampRejectsDeviceId = !("quality" in data);
       applyCloudSnapshot(data);
     } catch (err) {
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return;
@@ -576,9 +627,9 @@
       targetState = "confirmed";
       if (body.state) {
         applyCloudSnapshot(body.state);
-      } else {
-        await syncFromCloud(epoch);
       }
+      // 选定后立即拉取一次 /api/state?v=2，确保第一时间拿到 Codex 后端的 state.quality（同时完成新旧后端能力探测）
+      await syncFromCloud(epoch);
       if (epoch === bridgeEpoch && cloudSyncEnabled && targetState === "confirmed" && !syncTimer) {
         syncTimer = window.setInterval(() => syncFromCloud(epoch), 1200);
       }
@@ -595,6 +646,35 @@
     }
   }
 
+  function formatControlResultFeedback(body, actionLabel, httpStatus = 200) {
+    const status = body?.result?.status || body?.command_status || body?.delivery?.status || null;
+    if (status === "confirmed" || body?.confirmed === true) {
+      return `${actionLabel}已获设备确认`;
+    }
+    if (status === "simulated") {
+      return `${actionLabel}已在仿真模式执行`;
+    }
+    if (status === "rejected" || body?.rejected === true) {
+      return `${actionLabel}被设备拒绝${body?.error ? `（${body.error}）` : ""}`;
+    }
+    if (status === "partial" || body?.partial === true) {
+      return `${actionLabel}部分命令确认，请核对最新状态`;
+    }
+    if (status === "unknown" || status === "timeout" || body?.timeout === true) {
+      return `${actionLabel}应答超时或中断，执行结果未知`;
+    }
+    if (status === "not_sent") {
+      return `${actionLabel}未发送：目标设备不可用`;
+    }
+    if (httpStatus >= 400 || body?.ok === false) {
+      return `${actionLabel}失败：${body?.error || `HTTP ${httpStatus}`}`;
+    }
+    if (cloudState.demoMode) {
+      return `${actionLabel}已更新(云端仿真)`;
+    }
+    return `${actionLabel}已提交(待设备确认)`;
+  }
+
   async function pushToCloud(payload, actionLabel = "控制指令") {
     // FE02 严苛门控：仅已确认目标且处于云端模式才允许写 /api/lamp
     if (!cloudSyncEnabled || targetState !== "confirmed" || !confirmedDeviceId) {
@@ -606,11 +686,29 @@
     lastWriteFeedback = `${actionLabel}提交中...`;
     updateBridgeUi();
     try {
-      const res = await fetch("/api/lamp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const sendReq = async (includeDeviceId) => {
+        const bodyObj = includeDeviceId ? { ...payload, device_id: confirmedDeviceId } : { ...payload };
+        const res = await fetch("/api/lamp?v=2", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyObj),
+        });
+        let body = null;
+        try { body = await res.json(); } catch (_) {}
+        return { res, body };
+      };
+
+      let { res, body } = await sendReq(!legacyLampRejectsDeviceId);
+      // 向下兼容旧版 05cb96e 后端（/api/lamp 白名单拒绝 device_id 时自动回退一次）
+      if (
+        !legacyLampRejectsDeviceId &&
+        res.status === 400 &&
+        String(body?.error || "").includes("valid lamp fields")
+      ) {
+        legacyLampRejectsDeviceId = true;
+        ({ res, body } = await sendReq(false));
+      }
+
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return false;
       if (res.status === 401) {
         targetState = "auth_required";
@@ -619,31 +717,29 @@
         updateBridgeUi();
         return false;
       }
-      let body = null;
-      try { body = await res.json(); } catch (_) {}
-      if (!res.ok || !body || body.ok === false) {
-        lastWriteFeedback = `${actionLabel}失败：${body?.error || `HTTP ${res.status}`}`;
+      if (res.status === 409) {
+        targetState = "mismatch";
+        observedGlobalDeviceId = body?.state?.active_device_id || observedGlobalDeviceId;
+        cloudState.connected = false;
+        cloudState.status = "mismatch";
+        cloudState.statusText = "设备选择冲突(409)";
+        lastWriteFeedback = "设备选择已变化(409)，已禁止写入";
+        clearTimers();
         updateBridgeUi();
+        syncControlPanelFromDisplay();
+        updateLightingVisuals();
         return false;
       }
-      if (body.state) {
+
+      if (body?.state) {
         applyCloudSnapshot(body.state);
       }
-      const status = body.command_status || body.delivery?.status;
-      if (status === "rejected" || body.rejected === true) {
-        lastWriteFeedback = `${actionLabel}被拒绝`;
-      } else if (status === "timeout" || status === "unknown" || body.timeout === true) {
-        lastWriteFeedback = `${actionLabel}超时，结果未知`;
-      } else if (status === "partial" || body.partial === true) {
-        lastWriteFeedback = `${actionLabel}部分执行`;
-      } else if (status === "confirmed" || body.confirmed === true) {
-        lastWriteFeedback = `${actionLabel}已确认`;
-      } else if (cloudState.demoMode) {
-        lastWriteFeedback = `${actionLabel}已更新(云端仿真)`;
-      } else {
-        lastWriteFeedback = `${actionLabel}已提交(待设备确认)`;
-      }
+
+      lastWriteFeedback = formatControlResultFeedback(body, actionLabel, res.status);
       updateBridgeUi();
+      if (!res.ok || !body || body.ok === false) {
+        return false;
+      }
       return true;
     } catch (err) {
       if (epoch === bridgeEpoch) {
