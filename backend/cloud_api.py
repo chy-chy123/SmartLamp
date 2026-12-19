@@ -55,7 +55,8 @@ def register_cloud_routes(app, services, json_object):
             if 'client' not in session:
                 session['client'] = secrets.token_hex(16)
             g.lamp_id = session.setdefault('lamp_id', hub.active_device_id)
-            if g.lamp_id not in {row['id'] for row in registry.list_public(None, {})}:
+            device_ids = {row['id'] for row in registry.list_public(None, {})}
+            if g.lamp_id not in device_ids:
                 if request.method == 'POST' and request.endpoint != 'select_device':
                     return missing()
                 g.lamp_id = hub._default_id
@@ -65,7 +66,12 @@ def register_cloud_routes(app, services, json_object):
                 ids = request.args.getlist('device_id')
                 if isinstance(payload, dict) and 'device_id' in payload:
                     ids.append(payload['device_id'])
-                if any(value != g.lamp_id for value in ids):
+                # Both config routes can issue MODE, even though they look like
+                # settings. Reject before persistence, link reconfiguration or I/O.
+                writing_config = (request.endpoint in {'api_config', 'api_vision_config'}
+                                  and isinstance(payload, dict) and bool(payload))
+                require_target = writing_config and (gateway is not None or len(device_ids) > 1)
+                if (require_target and not ids) or any(value != g.lamp_id for value in ids):
                     return jsonify(ok=False, error='device selection mismatch', state=hub.get_snapshot()), 409
             if request.endpoint in {'api_lamp','api_alarm','api_security','client_gesture',
                                     'api_config','api_vision_config'}:
@@ -79,6 +85,7 @@ def register_cloud_routes(app, services, json_object):
     def auth_login():
         if password and not matches(json_object().get("password")):
             return jsonify(ok=False, error="invalid password"), 401
+        services["gesture_sources"].forget(session.get("client"))
         session.clear()
         if password:
             session["authenticated"] = True
@@ -86,6 +93,7 @@ def register_cloud_routes(app, services, json_object):
 
     @app.post("/api/auth/logout")
     def auth_logout():
+        services["gesture_sources"].forget(session.get("client"))
         session.clear()
         return jsonify(ok=True)
 
@@ -137,6 +145,7 @@ def register_cloud_routes(app, services, json_object):
             hub.delete_device(device_id)
         except KeyError:
             return missing()
+        services["gesture_sources"].remove_device(device_id)
         if gateway:
             gateway.disconnect_device(device_id)
         if session.get('lamp_id') == device_id:
@@ -147,6 +156,8 @@ def register_cloud_routes(app, services, json_object):
     def select_device(device_id):
         try:
             hub.select_device(device_id)
+            if session.get("lamp_id") != device_id:
+                services["gesture_sources"].reset(session["client"])
             session["lamp_id"] = device_id
         except KeyError:
             return missing()
@@ -176,8 +187,7 @@ def register_cloud_routes(app, services, json_object):
             if type(data["camera_ready"]) is not bool:
                 raise ValueError("camera_ready must be boolean")
             updates["camera_ready"] = data["camera_ready"]
-        result = services["handle_client_gesture"](data)
-        hub.update_vision(**updates)
+        result = services["handle_client_gesture"](data, updates)
         return jsonify(ok=True, **result, state=hub.get_snapshot())
 
     @app.get("/3d")

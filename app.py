@@ -5,7 +5,6 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from collections import OrderedDict
 from pathlib import Path
 import sys
 
@@ -24,6 +23,7 @@ from backend.device_registry import DeviceRegistry
 from backend.config_store import ConfigStore
 from backend.device_link import DeviceLink
 from backend.gesture_engine import CameraVisionWorker, GestureStateMachine, GESTURES
+from backend.gesture_sources import GestureSources
 from backend.pid_sim import PidSimulator
 from backend.protocol import CommandBuilder
 from backend.security import SecurityManager
@@ -279,7 +279,7 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         sandbox.update_vision(interaction_mode=config['interaction_mode'], mapping=config['mapping'])
         return sandbox
 
-    def observe(payload, machine, now):
+    def observation(payload):
         gesture = payload.get("gesture")
         active = payload.get("active")
         if (not isinstance(active, bool) or
@@ -289,11 +289,12 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         if gesture == "pinch_dim" and active:
             if isinstance(brightness, bool) or not isinstance(brightness, int) or not 5 <= brightness <= 100:
                 raise ValueError("brightness must be an integer from 5 to 100")
-        return machine.update(gesture if active else None, brightness=brightness, now=now)
+        return gesture if active else None, brightness
 
     def dispatch_update(update, simulation=None):
         view = simulation or hub
-        view.update_vision(detected_gesture=update.gesture, gesture_progress=update.progress)
+        if simulation:
+            view.update_vision(detected_gesture=update.gesture, gesture_progress=update.progress)
         gesture_mode_active = view.get_snapshot()["vision"]["interaction_mode"] == "gesture"
         action_label = None
         ignored_by_mode = False
@@ -326,35 +327,22 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         }
 
     def handle_simulated_gesture(payload, simulation):
+        gesture, brightness = observation(payload)
         with client_lock:
-            update = observe(payload, demo_gestures, None)
+            update = demo_gestures.update(gesture, brightness=brightness)
         return dispatch_update(update, simulation)
 
     client_lock = threading.Lock()
-    clients = OrderedDict()
+    sources = services["gesture_sources"] = GestureSources(hub)
 
-    def handle_client_gesture(payload):
-        source, frame = payload.get('source_id'), payload.get('frame_id')
-        if 'source_id' in payload or 'frame_id' in payload:
-            if (not isinstance(source, str) or not 1 <= len(source) <= 64
-                    or type(frame) is not int or frame < 0):
-                raise ValueError('source_id and nonnegative integer frame_id required together')
-        with client_lock:
-            now = time.monotonic()
-            key = session['client']
-            context = (source, hub.gesture_context())
-            previous, last, seen, machine = clients.pop(key, (None, None, None, None))
-            if previous != context:
-                machine, seen = GestureStateMachine(), None
-            elif now - last > 0.30 or now < last:
-                machine.reset()
-            if payload.get('camera_ready') is False or (seen is not None and frame <= seen):
-                machine.reset()
-                payload = dict(payload, gesture=None, active=False)
-            clients[key] = (context, now, frame if seen is None else max(seen, frame), machine)
-            if len(clients) > 256:
-                clients.popitem(last=False)
-            update = observe(payload, machine, now)
+    def handle_client_gesture(payload, metadata):
+        # Validate before advancing the watermark or retiring another source.
+        gesture, brightness = observation(payload)
+        update = sources.accept(session["client"], payload, metadata,
+                                gesture, brightness, time.monotonic())
+        if update is None:
+            return dict(gesture=None, gesture_progress=0.0, triggered=None,
+                        action=None, ignored_by_mode=False)
         # No hardware ACK waits under the client observation lock.
         return dispatch_update(update)
 

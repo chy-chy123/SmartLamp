@@ -6,6 +6,14 @@
 
 ---
 
+## 2026-12-19 Phase 1.1 后端补充整改（backend，待前端联验）
+
+原终审的通过结论仅限原覆盖场景。R1 跨标签配置误控、R2 重载来源冲突、R3 触发帧抓拍需按 [前端联验工单](docs/WORKORDER_PHASE11_FRONTEND_20261219.md) 复测。前端未配套前，云网关或多设备的无目标配置写会返回 409；旧页面重复使用同一来源的小帧号仍会被去重。暂不作为整机放行依据。
+
+- `backend/cloud_api.py`、`backend/api.py`：在持久化及发令前校验两条配置入口的查询和 JSON 目标；`backend/config_store.py` 支持 `SMARTLAMP_CONFIG_PATH`（显式构造路径优先）。
+- `app.py`、新增 `backend/gesture_sources.py`：按会话及设备管理当前来源、序号、退役来源和手势状态，登录/登出、切灯、模式或映射写入、删除设备分别处理。单进程最多 256 个上下文，每个记住最近 32 个退役来源；不是永久身份认证或多租户隔离。
+- 新增 `tests/test_phase11.py`：15 条专项检查；基线 11 failed / 4 passed → 15 passed。全量 134 passed + 11 subtests，unittest 55 OK。本机 `archive/temp/phase11_backend_50c17e0/` 留存隔离复测、交付及回滚证据；原复核材料 `archive/temp/phase1_reaudit_50c17e0_01/` 保留。
+
 ## 2026-12-19 第一阶段双线合流与真实联调终审通过（已合入 `main`）
 
 以下状态优先于旧版“已验收”标记。原始审查 [HANDOFF_READINESS_20261219](docs/HANDOFF_READINESS_20261219.md)、前端工单 [WORKORDER_GEMINI_FRONTEND_20261219](docs/WORKORDER_GEMINI_FRONTEND_20261219.md)、后端交接 [HANDOFF_PHASE1_20261219](docs/HANDOFF_PHASE1_20261219.md)、跨端联调工单 [WORKORDER_PHASE1_INTEGRATION_20261219](docs/WORKORDER_PHASE1_INTEGRATION_20261219.md) 及本次终审报告 [REPORT_PHASE1_INTEGRATION_20261219](docs/REPORT_PHASE1_INTEGRATION_20261219.md) 均已纳入 Git 跟踪。
@@ -162,8 +170,9 @@ SmartLamp/
 | `archive/backups/SmartLamp_before_pcb_guide_upgrade_20261204.zip` | PCB 规格书升级前文档备份 | **已归档** | 自动/规范轮转 |
 | `archive/backups/SmartLamp_before_audit_hardening_20261219.zip` | 2026-12-19 发审前全库魔鬼审计加固前完整备份 | **已归档** | 自动/规范轮转 |
 | `archive/backups/SmartLamp_before_phase1_reliability_20261219.zip` | 第一阶段后端整改前备份（175 项，含本地私有资料，禁止外发） | **本轮已归档** | 自动/规范轮转 |
-| `backups/SmartLamp_before_fe_stage1_20261219.zip` | 2026-12-19 第一阶段前端加固前完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_before_phase1_merge_20261219.zip` | 2026-12-19 第一阶段双线合流前完整备份（154 项，SHA256 `80c71aa9...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `archive/backups/SmartLamp_before_fe_stage1_20261219.zip` | 第一阶段前端加固前备份 | 已归档 | 自动/规范轮转 |
+| `backups/SmartLamp_before_phase1_merge_20261219.zip` | 2026-12-19 第一阶段双线合流前完整备份（154 项，SHA256 `80c71aa9...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `backups/SmartLamp_before_phase11_backend_20261219.zip` | Phase 1.1 后端改前 142 个 Git 跟踪文件（`09b41ee9...`，最新第 1 新） | **保留（限额 2 份内）** | Codex |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
 | `archive/backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

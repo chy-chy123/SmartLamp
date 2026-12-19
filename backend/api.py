@@ -165,6 +165,9 @@ def register_routes(flask_app, services: dict) -> None:
         return control_response(command)
 
     def apply_vision_config(payload, config):
+        if "interaction_mode" in payload or "mapping" in payload:
+            # A hold must not survive a round trip through another mapping/mode.
+            services["gesture_sources"].reset()
         if camera and "min_confidence" in payload:
             camera.set_min_confidence(config["min_confidence"])
         result = None
@@ -180,7 +183,8 @@ def register_routes(flask_app, services: dict) -> None:
 
     @flask_app.post("/api/vision/config")
     def api_vision_config():
-        payload = _json_object()
+        payload = dict(_json_object())
+        payload.pop("device_id", None)  # checked by protect_api, never persisted
         allowed = {"interaction_mode", "min_confidence", "mapping"}
         if not payload or set(payload) - allowed:
             raise ValueError("Provide valid vision configuration fields")
@@ -192,7 +196,8 @@ def register_routes(flask_app, services: dict) -> None:
 
     @flask_app.post("/api/config")
     def api_config():
-        payload = _json_object()
+        payload = dict(_json_object())
+        payload.pop("device_id", None)
         allowed = {
             "esp32_url", "serial_port", "alert_cooldown_seconds", "notification_provider",
             "pushplus_token", "serverchan_key", "min_confidence", "interaction_mode", "mapping",
