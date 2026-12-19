@@ -1,7 +1,7 @@
 # SmartLamp Phase 1.1 前端专项整改与实证报告（2026-12-19）
 
-> **工作分支**：`frontend-phase11`（基于 `backend@b373609`，基线 `main@50c17e0`；暂未合入 `main`、未推送、未部署）  
-> **整改范围**：仅前端领地（`static/js/`、`hardware/3d_viewer/`、`WORKSPACE_MAP.md` 与本报告）；未改动任何后端、单元测试、嵌入式固件、正式 STL/PCB 资产及历史证据目录。  
+> **工作分支**：`frontend-phase11`（基于 `backend@b373609`，基线 `main@50c17e0`；暂未合入 `main`、未推送、未部署）
+> **整改范围**：仅前端领地（`static/js/`、`hardware/3d_viewer/`、`WORKSPACE_MAP.md` 与本报告）；未改动任何后端、单元测试、嵌入式固件、正式 STL/PCB 资产及历史证据目录。
 > **测试环境说明**：全部浏览器联调均指向当前实际工作树 `D:\项目\SmartLamp`，采用本机回环 Flask、两台虚拟 TCP 设备（`lamp-main`、`lamp-b`）、独立隔离 `SMARTLAMP_CONFIG_PATH` / `SMARTLAMP_DEVICES_PATH` / 抓拍目录、禁用实体串口与服务端摄像头、拦截外部推送，使用真实 Headless Edge 与产品前端 JS，**未代填或替换任何产品 `source_id` / `frame_id`**。
 
 ---
@@ -118,3 +118,54 @@
    - 跨标签摄像头协调依赖同源 `BroadcastChannel` 与 `localStorage` 事件；若同一登录 Cookie 跨不同浏览器进程或禁用存储分区，旧页无法收到即时广播，仍需依靠后端退役机制（旧源返回进度 0、不触发动作）兜底。
    - 当浏览器禁用或不支持 `requestVideoFrameCallback` 时，回退分支仍依赖 `video.currentTime` 推进检测。
    - 本轮仅完成软件层 R1/R2/R3 整改与隔离回环联调，待 Codex 独立交叉终审通过并获赤鸢兄批准后再行合流至 `main`。
+
+---
+
+## 七、Phase 1.1 二轮精准整改与独立复核补测实证（基于 `4fa73df`）
+
+针对 Codex 对 `frontend-phase11@4fa73df` 独立交叉复核（`archive/temp/phase11_reaudit_4fa73df_01/独立终审复核单.md`）查出的 A–E 五项可复现缺陷及批准开工时追加的四项工程要求，本轮在 `frontend-phase11` 分支仅修改前端源码 `static/js/smartlamp.js` 与 `static/js/client_vision.js`（及本报告与 `WORKSPACE_MAP.md`），未修改任何后端契约、未降低 1.8 s SOS 阈值、未禁用任何功能，且完整保留了历史证据目录 `archive/temp/phase11_frontend_b373609/` 与 `archive/temp/phase11_reaudit_4fa73df_01/`（一字节未动）。
+
+### 1. 本轮产品源码改动摘要
+
+- `static/js/smartlamp.js`（问题 B + 追加要求三）：
+  - 引入显式停机态 `syncHalted`、离线态 `networkOffline` 与重校准锁 `syncRevalidating`；在离线及 `startLiveSync()` 尚未重新确认权威目标前，`isWriteAllowed()` / `captureWriteContext()` / `isWriteContextValid()` 全面拦截旧目标控制与配置写入；
+  - 保留 `render()` 发现外部换灯时递增 `deviceEpoch` 并执行 `cancelPendingDeviceWork({ reason: "device_changed" })` 的防陈旧写保护，同时让 `render()` 返回本次提交后的有效 `deviceEpoch`；`startLiveSync()` 与 `finishDeviceSwitch()` 接管该有效代数后继续完成 `loadConfig`、`loadSnapshots` 与 `connectStream`，不再把本轮有效切换误判过期；
+  - 恢复请求失败（非 401）时保持禁止旧目标写入，切至 `offline` 状态并调度 `scheduleLiveSyncRetry` 自动/可重试恢复；401、主动登出、页面卸载（`pagehide`）置 `syncHalted = true` 后彻底屏蔽 `online`/`offline` 自动重连。
+- `static/js/client_vision.js`（问题 A、C、D、E + 追加要求一、二）：
+  - **A + D**：以统一互斥手动会话状态机 `activeManualSession` 与单调操作身份 `manualOpSeq` 替代分散的 `hold` / `pinch` 标志；`pointerdown` 在任何 `await` 前同步登记操作身份与指针，接入松手、移出、取消、`window` 级 `pointerup`/`pointercancel`、失焦、隐藏、撤销总解锁与撤销 SOS 二次解锁、切灯、409、跨标签接管、重开摄像头及新按压接管全量取消路径；每个 `await` 后及每次定时 tick 复检 `isManualSessionStillValid()`；`stopManualControls()` 按当前活动类型仅收尾一次，失活帧使用原 `man_` 来源严格递增 `frame_id`，并将捏合单飞锁收敛至 `session.inFlight`；
+  - **C + 追加要求一**：按摄像头会话 `camSessionToken` 隔离独立 `Hands` 实例，回调闭包静态绑定 `(sessionToken, instance)`，结合推理对象引用锁 `activeInferenceToken` 与单次消费约束（`!token.received`），彻底隔绝新/旧回调两种交错顺序、旧异常与旧 `finally` 串扰；退役实例由 `retireHandsInstance()` 跟踪并在 `inFlightPromise.then(onSettled, onSettled)` 后安全 `close()`，设置上限 `MAX_PENDING_RETIRED_HANDS = 4` 与 `RETIRED_HANDS_FORCE_CLOSE_MS = 4000 ms` 防长期挂起无限累积；
+  - **追加要求二**：对 `startCamera()` 内 `pickCameraDeviceId`、`openCameraStream`（含物理镜头回切）、`refreshCameraList`、`video.play`、`ensureMediaPipeForSession` 五个异步节点的成功/失败/异常路径全部校验 `sessionToken === camSessionToken`，旧启动失败仅释放局部私有流/实例，绝不触碰新会话的 `stream`、`active`、`camSourceId`、`hands` 与推理锁；同时将手动接管与切灯/409 对摄像头的互斥判断扩展至 `active || stream || camSourceId`；
+  - **E**：封装 `isSosSourceStillActive()` 与 `clearFailedSosRetry()`，所有 `stopCamera()`（含普通手动停流）与 `startCamera()` 换源均清除 `lastFailedSosSnapshot` 并隐藏失败重试入口；上传前、成功返回后及失败 `catch` 分支均校验原来源会话仍活跃，停流/换源后晚到的 503 失败绝不重建旧缓存，当前有效来源的合法重试仍仅传原红图与原 `event_id`、绝不二次报警。
+
+### 2. A–E 修前（`4fa73df`）与修后隔离复测实证对照
+
+隔离实证目录：`archive/temp/phase11_rework_verify_20261219/`（将新版本代码导出至 `work/` 隔离运行，原样执行 Codex `confirm.cjs` 与新增 `rework_verify.cjs`）。
+
+| 编号 | 缺陷项 | 修前（`4fa73df` 独立复核 `confirm.json`） | 修后（新隔离 `confirm.json` + `rework_verify_report.json`） | 结论 |
+| :---: | :--- | :--- | :--- | :---: |
+| **A** | 手动 SOS 短按（400 ms 停流延迟）异步恢复误报警 | 84 ms 短按，松手 355 ms 后起定时上报 18 帧；`lamp-main` 收 `CMD:1:ALARM:1` ×1、通知 ×1（`unexpected[0]=true`） | `confirm.cjs`：81 ms 短按仅发摄像头停流帧，**0 手动帧 / 0 指令 / 0 通知**（`unexpected[0]=false`）；`rework_verify.cjs`：15 项按住 SOS 与捏合全取消路径（松手/移出/取消/失焦/隐藏/撤总锁/撤 SOS 锁/切灯/跨标签/重开镜头/新按压）均 **0 报警 / 0 通知 / 0 SOS 帧**；合法持续按住 ≥1.8 s 对照仍恰好触发 **1 次 `ALARM:1` + 1 次通知** | **PASS** |
+| **B** | 离线跨标签换灯后联网恢复未建 SSE + 恢复期写入保护 | `onlineSwitch`：恢复后 `device=lamp-b`、`writable=true`，但状态卡在「已暂停」，无 `/api/stream`，亮度停在 55（后端已 78）（`unexpected[4]=true`） | `confirm.cjs`：完整执行 `/api/state?v=2` → `/api/config` → `/api/snapshots` → `/api/stream?v=2&device_id=lamp-b`，状态「SSE 实时」，页面亮度实时更新为 **78**（`unexpected[4]=false`）；`rework_verify.cjs`：离线及恢复确认前 `isWriteAllowed()=false`、0 写 POST / 0 误写；503 失败后自动重试恢复且亮度实时更新为 **91**；恢复途中切灯不回滚且主灯遥测更新为 **44**；连发 3 次 `online` 仅连 `lamp-b` SSE 且亮度更新为 **67**；删当前临时灯后校准回 `lamp-main` 且亮度更新为 **73**；401/登出/`pagehide` 后 `online` 严格 **0 重连请求** | **PASS** |
+| **C** | 旧 MediaPipe 推理回调串入新会话 + 独立实例生命周期 | `overlap`：`new empty → old fist` 后新源 frame 0 上报 `fist_sos`（`unexpected[1]=true`） | `confirm.cjs`：精确复现同事件序列，新源 frame 0..3 全为 `g:null`（**0 握拳**，`unexpected[1]=false`）；`rework_verify.cjs`：`new_then_old`、`old_then_new`、`old_throws_mid_new` 三路径均 **0 握拳**、0 异常、不清锁；12 轮压力测试（6 挂起 + 2 异常 + 4 正常）12/12 正常启停、挂起实例受有界上限 `<=4` 约束并在超时后 `12/12` 调用 `close()`（强制回收 5 次）、每次停机后活跃轨道 `0` / 缓存 `0`、JS 堆实测 `2.008 → 2.517 MB`；真实离线 MediaPipe WASM 双回合冒烟 Round 1 首帧 `3023 ms`（5 帧）/ Round 2 首帧 `555 ms`（4 帧），停机轨道/缓存归 `0` | **PASS** |
+| **D** | 手动捏合失焦后未发失活帧，服务端保留满进度 | `blurPinch`：4 帧后无失活帧，服务端 `camera_ready=true, detected_gesture=pinch_dim, gesture_progress=1`（`unexpected[2]=true`） | `confirm.cjs`：失焦后原 `man_` 源严格递增发 frame 4 `ready:false`，服务端 `ready=false, detected=null, progress=0`（`unexpected[2]=false`）；`rework_verify.cjs`：`blur`/`hidden`/`pointerup`/`pointercancel` 四路径均发唯一递增失活帧且服务端归零；快速重开新源时迟到旧失活不误清新源 | **PASS** |
+| **E** | 手动停镜头后未清失败 SOS 抓拍缓存 | `stopAfterFailure`：停流后 `active=false`，但 `hasFailedSosRetry=true`、`uploadState="failed"`（`unexpected[3]=true`） | `confirm.cjs`：停流后 `hasFailedSosRetry=false`、`uploadState="idle"`、`activeVideoTrackCount=0`、`retiredHandsClosedCount=1`（`unexpected[3]=false`）；`rework_verify.cjs`：换源清缓存、上传中停流后晚到 503 绝不重建缓存、有效源合法重试复用同一 `event_id` 上传原红帧（`red_ratio=0.9897, blue_ratio=0`）且不重复报警 | **PASS** |
+| **追加二** | `startCamera()` 5 节点异步竞争 | 存在旧 `openCameraStream`/`video.play`/`ensureMediaPipe` 失败或迟到覆盖全局 `stream`/`active` 风险 | `rework_verify.cjs` 6 项回归全过：3 次并发快启仅末次胜出且旧轨道均 `live=0`；旧 `openCameraStream`/`video.play`/`ensureMediaPipe` 迟到失败均不破坏新会话 `active`/`ready`/`liveTracks`；启动途中关闭迟到流轨道 `live=0`；切镜头与停流延迟下立即重开保持新会话活跃 | **PASS** |
+
+### 3. 全量回归与夹具遥测修正汇总
+
+1. **隔离副本夹具遥测协议修正（不改写上一轮历史目录）**：
+   - 将上一轮 `e2e_phase11_r1.cjs` / `e2e_phase11_r2_r3.cjs` 复制为新隔离目录下的 `fixed_orig_r1.cjs` / `fixed_orig_r2_r3.cjs`，修正全部 5 处 `TEL2:...,lux_ok=1,...` 为标准 `TEL:` 并新增显式首帧、亮度（`lamp-main=60/480 lx`、`lamp-b=55/320 lx`）与有效质量（`quality.fresh=true, quality.lux_valid=true`）断言，两套均 exit 0、0 JS 异常。
+2. **全套浏览器实证退出码（全部基于隔离 `work/`）**：
+   - `confirm.cjs`（Codex 原样脚本）：**exit 0**，`unexpected = [false, false, false, false, false]`
+   - `rework_verify.cjs`（A–E 扩展边界 + 四项追加要求）：**exit 0**，0 JS 异常
+   - `expanded.cjs`（14 项跨标签 409 + R1 全矩阵）：**exit 0**，14/14 零误写，3D `mismatch` 只读，0 JS 异常
+   - `valid_r2_r3.cjs`（R2/R3 + 真实离线 WASM）：**exit 0**，0/180/500 ms `inputTags` 全 `['CANVAS']`，红占比 `0.9898 / 0.9899 / 0.9900`、蓝占比 `0`，重试红占比 `0.9902`，真实 WASM 5 帧，0 JS 异常
+   - `fixed_orig_r1.cjs` / `fixed_orig_r2_r3.cjs`：**exit 0 / exit 0**，0 JS 异常
+3. **基础检查与后端全量回归**：
+   - `node --check` 5 个前端 JS：5/5 exit 0
+   - `scripts/check_project.py`：exit 0
+   - `pytest -p no:cacheprovider --tb=short -q -W error::pytest.PytestUnhandledThreadExceptionWarning`：`134 passed, 11 subtests passed`（exit 0）
+   - `unittest discover -s tests -q`：`Ran 55 tests / OK`（exit 0）
+   - `git diff --check b373609 HEAD`：0 告警
+4. **二轮备份轮转与客观边界声明**：
+   - 较旧的 `SmartLamp_before_phase11_backend_20261219.zip` 已按军规轮转移入 `archive/backups/`；`backups/` 现保留 `SmartLamp_before_phase11_frontend_20261219.zip` 与本轮基线 `SmartLamp_before_phase11_rework_4fa73df_20261219.zip`（SHA256：`81BEBFB6EE89A3354835CB2C52F28EF9FE57473E81947E0A7A841237188396F8`）。
+   - **客观声明**：本轮压力测试实测了受控模拟 `Hands` 实例的 `close()` 调度、有界挂起集合、轨道释放、Canvas 缓存归零与 V8 JS 堆变化（`2.008 → 2.517 MB`），并在真实离线 WASM 下完成了双回合兼容性冒烟；**未对浏览器底层 Emscripten/WASM C++ 线性内存做长时多小时级压测，故不对底层 WASM 内存宣称“绝对零泄漏”**。

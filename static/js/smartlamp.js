@@ -35,9 +35,13 @@
     let fallbackTimer = null;
     let reconnectTimer = null;
     let streamWatchdogTimer = null;
+    let liveSyncRetryTimer = null;
     let pollInFlight = false;
     let streamMode = null;
     let syncEpoch = 0;
+    let syncHalted = false;
+    let networkOffline = false;
+    let syncRevalidating = false;
     let toastTimer = null;
     let logCount = 0;
 
@@ -123,11 +127,26 @@
             ctx.epoch === deviceEpoch &&
             ctx.deviceId === currentDeviceId &&
             !deviceSwitching &&
-            !deviceConflictLock
+            !deviceConflictLock &&
+            !networkOffline &&
+            !syncRevalidating &&
+            !syncHalted
         );
     }
 
     function captureWriteContext(actionLabel = "控制操作") {
+        if (syncHalted) {
+            setControlFeedback(`${actionLabel}已拦截：控制台已锁定或暂停同步`, "warn");
+            return null;
+        }
+        if (networkOffline || syncRevalidating) {
+            const feedback = networkOffline
+                ? `${actionLabel}已拦截：网络已断开，恢复并重新确认目标设备前禁止写入`
+                : `${actionLabel}已拦截：正在重新校准目标设备，确认前禁止写入`;
+            setControlFeedback(feedback, "warn");
+            toast(networkOffline ? "当前网络已离线，恢复并确认目标设备前禁止写入" : "正在重新校准目标设备，请稍候再操作");
+            return null;
+        }
         if (deviceConflictLock) {
             setControlFeedback(`${actionLabel}已拦截：目标设备冲突恢复中，请稍候`, "warn");
             toast("设备目标正在校准恢复中，请稍候再操作");
@@ -177,17 +196,19 @@
     async function recoverAfterConflict409(recoveryEpoch, recoverySyncEpoch, fallbackState = null, recoveredBanner = null) {
         try {
             const fresh = await requestJson(stateUrl);
-            if (recoveryEpoch !== deviceEpoch || recoverySyncEpoch !== syncEpoch) return;
+            if (syncHalted || networkOffline || recoveryEpoch !== deviceEpoch || recoverySyncEpoch !== syncEpoch) return;
             if (fresh && fresh.active_device_id) {
                 deviceConflictLock = false;
-                render(fresh, { expectedEpoch: recoveryEpoch });
+                syncRevalidating = false;
+                const renderedEpoch = render(fresh, { expectedEpoch: recoveryEpoch });
+                if (renderedEpoch === null || syncHalted || networkOffline || recoverySyncEpoch !== syncEpoch) return;
                 setControlFeedback(recoveredBanner || "设备选择已变化（409），已刷新当前目标状态", "warn");
                 connectStream(recoverySyncEpoch);
                 return;
             }
             setControlFeedback("设备冲突恢复未获得有效目标，请重新选灯", "err");
         } catch (err) {
-            if (recoveryEpoch !== deviceEpoch || recoverySyncEpoch !== syncEpoch) return;
+            if (syncHalted || recoveryEpoch !== deviceEpoch || recoverySyncEpoch !== syncEpoch) return;
             if (err?.status === 401) return;
             if (fallbackState?.active_device_id) {
                 setControlFeedback("设备选择已变化（409），刷新新目标失败，请检查网络后重试", "err");
@@ -206,6 +227,7 @@
         deviceEpoch += 1;
         const recoveryEpoch = deviceEpoch;
         deviceConflictLock = true;
+        syncRevalidating = false;
         deviceSwitching = false;
         switchingTargetDeviceId = null;
         cancelPendingDeviceWork({ reason: "conflict_409" });
@@ -1166,19 +1188,23 @@
     }
 
     function render(state, options = {}) {
-        if (!state) return;
+        if (!state) return null;
         const { expectedEpoch = null } = options;
         if (expectedEpoch !== null && expectedEpoch !== deviceEpoch) {
             // 丢弃切灯前在途请求的迟到响应（FE02 / R1）
-            return;
+            return null;
         }
         if (deviceConflictLock && expectedEpoch === null) {
             // 409 恢复期间丢弃旧 SSE/轮询的迟到快照
-            return;
+            return null;
+        }
+        if (syncRevalidating && expectedEpoch === null) {
+            // 网络恢复重新校准期间丢弃旧流的迟到快照
+            return null;
         }
         if (deviceSwitching && switchingTargetDeviceId && state.active_device_id !== switchingTargetDeviceId) {
             // 切换过渡期忽略旧设备的 SSE/轮询快照（FE02）
-            return;
+            return null;
         }
         const incomingId = state.active_device_id || null;
         const deviceChangedExternally = Boolean(currentDeviceId && incomingId && currentDeviceId !== incomingId && !deviceSwitching);
@@ -1198,6 +1224,7 @@
         drawChart(state.telemetry_history || [], state.lamp, telState);
         syncConfigFieldsFromState(state);
         window.dispatchEvent(new CustomEvent("smartlamp:state", { detail: state }));
+        return deviceEpoch;
     }
 
     function cancelPendingDeviceWork(options = {}) {
@@ -1224,6 +1251,8 @@
     function beginDeviceSwitch(targetDeviceId) {
         deviceEpoch += 1;
         deviceConflictLock = false;
+        syncRevalidating = false;
+        networkOffline = false;
         deviceSwitching = true;
         switchingTargetDeviceId = targetDeviceId;
         closeStream();
@@ -1238,12 +1267,15 @@
         switchingTargetDeviceId = null;
         if (ok && nextState) {
             deviceConflictLock = false;
-            render(nextState, { expectedEpoch: epoch });
+            syncRevalidating = false;
+            networkOffline = false;
+            const committedEpoch = render(nextState, { expectedEpoch: epoch });
+            const activeEpoch = committedEpoch ?? deviceEpoch;
             setControlFeedback(`已切换目标设备：${nextState.active_device_id || ""}`, "ok");
             if (!("quality" in nextState)) {
                 const targetId = nextState.active_device_id || currentDeviceId;
                 requestJson(withBoundDeviceQuery(stateUrl, targetId, true)).then((fresh) => {
-                    if (epoch === deviceEpoch) render(fresh, { expectedEpoch: epoch });
+                    if (activeEpoch === deviceEpoch) render(fresh, { expectedEpoch: activeEpoch });
                 }).catch(() => {});
             }
             connectStream(syncEpoch);
@@ -1267,18 +1299,18 @@
     }
 
     async function pollOnce(epoch = syncEpoch) {
-        if (pollInFlight || epoch !== syncEpoch || deviceConflictLock) return;
+        if (pollInFlight || syncHalted || networkOffline || syncRevalidating || epoch !== syncEpoch || deviceConflictLock) return;
         const pollDeviceEpoch = deviceEpoch;
         const pollTargetId = currentDeviceId;
         const targetUrl = pollTargetId ? withBoundDeviceQuery(stateUrl, pollTargetId, true) : stateUrl;
         pollInFlight = true;
         try {
             const result = await requestJson(targetUrl);
-            if (epoch !== syncEpoch || pollDeviceEpoch !== deviceEpoch) return;
+            if (syncHalted || networkOffline || syncRevalidating || epoch !== syncEpoch || pollDeviceEpoch !== deviceEpoch) return;
             render(result, { expectedEpoch: pollDeviceEpoch });
             if (streamMode !== "sse") setStreamStatus("polling");
         } catch (error) {
-            if (epoch !== syncEpoch) return;
+            if (syncHalted || networkOffline || epoch !== syncEpoch) return;
             if (error?.status === 409) {
                 handleDeviceMismatch409(error.body, pollDeviceEpoch);
                 return;
@@ -1330,9 +1362,27 @@
         }, 3500);
     }
 
+    function clearLiveSyncRetryTimer() {
+        if (liveSyncRetryTimer) {
+            window.clearTimeout(liveSyncRetryTimer);
+            liveSyncRetryTimer = null;
+        }
+    }
+
+    function scheduleLiveSyncRetry(epoch, devEpoch, delayMs = 1500) {
+        if (syncHalted || networkOffline || epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
+        clearLiveSyncRetryTimer();
+        liveSyncRetryTimer = window.setTimeout(() => {
+            liveSyncRetryTimer = null;
+            if (syncHalted || networkOffline || epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
+            startLiveSync({ allowResumeFromHalted: false });
+        }, delayMs);
+    }
+
     // FE05：closeStream 统一关闭 SSE、看门狗、重连与轮询兜底定时器
     function closeStream() {
         syncEpoch += 1;
+        clearLiveSyncRetryTimer();
         clearStreamWatchdog();
         stopPollingFallback();
         if (reconnectTimer) {
@@ -1351,6 +1401,9 @@
 
     function stopAllSync(options = {}) {
         const { notifyServer = false, isUnloading = false } = options;
+        syncHalted = true;
+        networkOffline = false;
+        syncRevalidating = false;
         deviceEpoch += 1;
         deviceConflictLock = false;
         closeStream();
@@ -1366,6 +1419,7 @@
     }
 
     function connectStream(epoch = syncEpoch) {
+        clearLiveSyncRetryTimer();
         clearStreamWatchdog();
         stopPollingFallback();
         if (reconnectTimer) {
@@ -1379,7 +1433,7 @@
             eventSource.close();
             eventSource = null;
         }
-        if (epoch !== syncEpoch) return;
+        if (syncHalted || networkOffline || syncRevalidating || epoch !== syncEpoch) return;
         if (!window.EventSource) {
             startPollingFallback(epoch);
             return;
@@ -2070,27 +2124,43 @@
         tick();
     }
 
-    async function startLiveSync() {
+    async function startLiveSync(options = {}) {
+        const { allowResumeFromHalted = true } = options;
+        if (syncHalted && !allowResumeFromHalted) return false;
+        syncHalted = false;
+        networkOffline = false;
+        syncRevalidating = true;
         closeStream();
+        setStreamStatus("connecting");
         const epoch = syncEpoch;
-        const devEpoch = ++deviceEpoch;
+        let activeDevEpoch = ++deviceEpoch;
         try {
             const state = await requestJson(stateUrl);
-            if (epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
-            if (state && state.active_device_id) {
-                deviceConflictLock = false;
+            if (syncHalted || networkOffline || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
+            if (!state || !state.active_device_id) {
+                setStreamStatus("offline");
+                setControlFeedback("目标设备重新校准未返回有效设备，将自动重试", "err");
+                scheduleLiveSyncRetry(epoch, activeDevEpoch);
+                return false;
             }
-            render(state, { expectedEpoch: devEpoch });
+            deviceConflictLock = false;
+            syncRevalidating = false;
+            const renderedEpoch = render(state, { expectedEpoch: activeDevEpoch });
+            if (renderedEpoch === null || syncHalted || networkOffline || epoch !== syncEpoch) return false;
+            activeDevEpoch = renderedEpoch;
         } catch (error) {
-            if (epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
-            if (error?.status === 401 || String(error?.message || "").includes("authentication required")) return;
+            if (syncHalted || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
+            if (error?.status === 401 || String(error?.message || "").includes("authentication required")) return false;
+            setStreamStatus("offline");
             reportError(error);
-            return;
+            scheduleLiveSyncRetry(epoch, activeDevEpoch);
+            return false;
         }
-        if (epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
+        if (syncHalted || networkOffline || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
         await Promise.all([loadConfig(epoch), loadSnapshots(epoch)]);
-        if (epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
+        if (syncHalted || networkOffline || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
         connectStream(epoch);
+        return true;
     }
 
     async function initialize() {
@@ -2108,23 +2178,29 @@
             });
         }
         window.addEventListener("offline", () => {
-            if (streamMode !== "stopped") {
-                clearStreamWatchdog();
-                stopPollingFallback();
-                if (eventSource) {
-                    eventSource.onopen = null;
-                    eventSource.onmessage = null;
-                    eventSource.onerror = null;
-                    eventSource.close();
-                    eventSource = null;
-                }
-                setStreamStatus("offline");
+            if (syncHalted) return;
+            networkOffline = true;
+            syncRevalidating = false;
+            clearLiveSyncRetryTimer();
+            clearStreamWatchdog();
+            stopPollingFallback();
+            if (reconnectTimer) {
+                window.clearTimeout(reconnectTimer);
+                reconnectTimer = null;
             }
+            if (eventSource) {
+                eventSource.onopen = null;
+                eventSource.onmessage = null;
+                eventSource.onerror = null;
+                eventSource.close();
+                eventSource = null;
+            }
+            cancelPendingDeviceWork({ reason: "offline" });
+            setStreamStatus("offline");
         });
         window.addEventListener("online", () => {
-            if (streamMode !== "stopped") {
-                startLiveSync();
-            }
+            if (syncHalted) return;
+            startLiveSync({ allowResumeFromHalted: false });
         });
         window.addEventListener("blur", () => stopGestureSimulation());
         document.addEventListener("visibilitychange", () => {
@@ -2150,8 +2226,11 @@
             getLatestState: () => latestState,
             getConfirmedDeviceId: () => currentDeviceId,
             getDeviceEpoch: () => deviceEpoch,
-            isWriteAllowed: () => Boolean(currentDeviceId && !deviceSwitching && !deviceConflictLock),
+            isWriteAllowed: () => Boolean(currentDeviceId && !deviceSwitching && !deviceConflictLock && !networkOffline && !syncRevalidating && !syncHalted),
             isConflictLocked: () => deviceConflictLock,
+            isSyncHalted: () => syncHalted,
+            isNetworkOffline: () => networkOffline,
+            isRevalidating: () => syncRevalidating,
             handleDeviceMismatch409,
             getLastControlFeedback: () => lastControlFeedback,
             loadSnapshots,
@@ -2161,6 +2240,7 @@
             const auth = await requestJson("/api/auth/status");
             window.dispatchEvent(new CustomEvent("smartlamp:auth-status", { detail: auth }));
             if (auth.auth_required && !auth.authenticated) {
+                syncHalted = true;
                 window.dispatchEvent(new CustomEvent("smartlamp:auth-required"));
                 return;
             }

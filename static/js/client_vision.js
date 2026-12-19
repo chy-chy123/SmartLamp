@@ -14,6 +14,8 @@
     const CONTINUITY_GAP_MS = 300;
     const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
     const MAX_FROZEN_FRAMES = 8;
+    const RETIRED_HANDS_FORCE_CLOSE_MS = 4000;
+    const MAX_PENDING_RETIRED_HANDS = 4;
 
     const CONNECTIONS = [
         [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
@@ -43,10 +45,10 @@
     let active = false;
     let stream = null;
     let hands = null;
+    let handsOwnerSessionToken = 0;
     let rafId = null;
     let rvfcHandle = null;
     let usingRvfc = false;
-    let busyFrame = false;
 
     let camSessionToken = 0;
     let camSourceId = null;
@@ -55,8 +57,13 @@
     let camSourceEpoch = 0;
     let camHasReportedToServer = false;
 
-    // 原始推理会话绑定，防迟到 MediaPipe onResults 串入新会话（R2）
-    let pendingInference = null; // { sessionToken, sourceId, deviceId, deviceEpoch, capturedFrame, received }
+    // 推理对象引用锁与退役 Hands 实例追踪（Phase 1.1 二轮：防旧回调串会话、防旧 finally 清新锁、防挂起实例无限累积）
+    let activeInferenceToken = null; // { sessionToken, handsInstance, sourceId, deviceId, deviceEpoch, capturedFrame, received, promise }
+    let pendingInference = null;
+    const retiredHandsEntries = new Set(); // { instance, retiredAt, closed, timer }
+    let retiredHandsClosedCount = 0;
+    let retiredHandsForceClosedCount = 0;
+    let handsCreatedCount = 0;
 
     // 视频新鲜度与真实新观测状态（FE01 / R2）
     let videoFrameCounter = 0;
@@ -69,7 +76,7 @@
     let staleResetSent = false;
     let streamHealthy = false;
     let lastReportAt = 0;
-    let reportInFlight = false;
+    let activeReportToken = null;
     let highDelayResetCount = 0;
 
     // 真实处理帧率统计（基于新视频帧推进，而非 rAF 空转）
@@ -87,23 +94,19 @@
     let minConfidence = 0.7;
     let lastAppliedOptions = null;
 
-    // SOS 抓拍状态与失败重试缓存（R3：严格绑定 event_id 与原冻结帧）
-    let lastFailedSosSnapshot = null; // { imageBase64, eventId, deviceId, sourceId, frameId, deviceEpoch }
+    // SOS 抓拍状态与失败重试缓存（R3：严格绑定 event_id、摄像头会话与原冻结帧）
+    let lastFailedSosSnapshot = null; // { imageBase64, eventId, deviceId, sourceId, frameId, deviceEpoch, sessionToken }
     let sosUploadState = "idle"; // idle | uploading | uploaded | failed | no_frame
     let lastClaimNotice = "";
 
-    // 手动调试来源状态（R2：与摄像头硬互斥）
+    // 统一互斥手动调试会话状态机（R2 + Phase 1.1 二轮：按住与捏合共用操作身份、指针与单次收尾）
     let manualSourceId = null;
     let manualNextFrameId = 0;
     let manualSourceDeviceId = null;
     let manualSourceEpoch = 0;
-    let holdTimer = null;
-    let holdGesture = null;
-    let holdStartedAt = 0;
-    let holdBtnEl = null;
-    let manualPinchTimer = null;
-    let manualPinchActive = false;
+    let manualOpSeq = 0;
     let manualRequestSeq = 0;
+    let activeManualSession = null; // { opId, kind, state, pointerId, targetEl, gesture, deviceId, deviceEpoch, sourceId, startedAt, timer, hasReported, inFlight }
 
     function api() {
         return window.SmartLampUI;
@@ -258,7 +261,7 @@
             updateDiagHud(null, null, null, "控制权已转移至其他标签页");
             api()?.toast?.(lastClaimNotice);
         }
-        if ((holdGesture || manualPinchActive) && manualSourceDeviceId === msg.deviceId && manualSourceId !== msg.sourceId) {
+        if (activeManualSession && activeManualSession.deviceId === msg.deviceId && activeManualSession.sourceId !== msg.sourceId) {
             lastClaimNotice = "手势控制权已转移至其他标签页，本页手动调试已停止";
             stopManualControls(false);
             setManualStatus("控制权已转移至其他标签页", "#f59e0b");
@@ -530,26 +533,119 @@
         return true;
     }
 
-    async function ensureMediaPipe() {
-        if (mpReady && hands) return true;
+    function safeCloseHandsEntry(entry, forced = false) {
+        if (!entry || entry.closed) return;
+        entry.closed = true;
+        if (entry.timer) {
+            window.clearTimeout(entry.timer);
+            entry.timer = null;
+        }
+        const inst = entry.instance;
+        entry.instance = null;
+        retiredHandsEntries.delete(entry);
+        if (forced) {
+            retiredHandsForceClosedCount += 1;
+        }
+        retiredHandsClosedCount += 1;
+        if (inst && typeof inst.close === "function") {
+            try {
+                const res = inst.close();
+                if (res && typeof res.catch === "function") {
+                    res.catch(() => {});
+                }
+            } catch (_) {}
+        }
+    }
+
+    function evictExcessRetiredHands() {
+        while (retiredHandsEntries.size > MAX_PENDING_RETIRED_HANDS) {
+            const oldest = retiredHandsEntries.values().next().value;
+            if (!oldest) break;
+            safeCloseHandsEntry(oldest, true);
+        }
+    }
+
+    function retireHandsInstance(instance, inFlightPromise = null) {
+        if (!instance) return;
+        const entry = {
+            instance,
+            retiredAt: performance.now(),
+            closed: false,
+            timer: null
+        };
+        retiredHandsEntries.add(entry);
+        if (inFlightPromise && typeof inFlightPromise.then === "function") {
+            entry.timer = window.setTimeout(() => {
+                safeCloseHandsEntry(entry, true);
+            }, RETIRED_HANDS_FORCE_CLOSE_MS);
+            const onSettled = () => safeCloseHandsEntry(entry, false);
+            inFlightPromise.then(onSettled, onSettled);
+            evictExcessRetiredHands();
+        } else {
+            safeCloseHandsEntry(entry, false);
+        }
+    }
+
+    function detachCurrentHands() {
+        const oldHands = hands;
+        const oldInference = activeInferenceToken && activeInferenceToken.handsInstance === oldHands
+            ? activeInferenceToken
+            : null;
+        hands = null;
+        handsOwnerSessionToken = 0;
+        mpReady = false;
+        if (pendingInference && (!oldHands || pendingInference.handsInstance === oldHands)) {
+            if (pendingInference.capturedFrame) {
+                releaseFrozenFrame(pendingInference.capturedFrame);
+                pendingInference.capturedFrame = null;
+            }
+            pendingInference = null;
+        }
+        if (activeInferenceToken && (!oldHands || activeInferenceToken.handsInstance === oldHands)) {
+            if (activeInferenceToken.capturedFrame) {
+                releaseFrozenFrame(activeInferenceToken.capturedFrame);
+                activeInferenceToken.capturedFrame = null;
+            }
+            activeInferenceToken = null;
+        }
+        if (oldHands) {
+            retireHandsInstance(oldHands, oldInference?.promise || null);
+        }
+    }
+
+    async function ensureMediaPipeForSession(sessionToken, targetDeviceId, targetEpoch) {
+        let createdInstance = null;
         try {
             if (!window.Hands) {
                 await loadScript(`${LOCAL_MP_BASE}/hands.js`);
             }
-            if (!window.Hands) return false;
+            if (sessionToken !== camSessionToken || !active || !isContextStillValid(targetDeviceId, targetEpoch)) {
+                return null;
+            }
+            if (!window.Hands) return null;
             const instance = new window.Hands({
                 locateFile: (file) => `${LOCAL_MP_BASE}/${file}`
             });
+            createdInstance = instance;
+            handsCreatedCount += 1;
             const initOpts = buildHandsOptions();
             instance.setOptions(initOpts);
-            lastAppliedOptions = { ...initOpts };
             instance.onResults((results) => {
-                // 严格校验原始推理会话令牌，防止迟到回调串入新摄像头会话（R2）
-                const token = pendingInference;
+                // 按会话独立实例隔离：闭包永久绑定 (sessionToken, instance)，且每个 inferToken 仅允许消费一次
                 if (
                     !active ||
+                    sessionToken !== camSessionToken ||
+                    instance !== hands ||
+                    handsOwnerSessionToken !== sessionToken
+                ) {
+                    return;
+                }
+                const token = pendingInference;
+                if (
                     !token ||
-                    token.sessionToken !== camSessionToken ||
+                    token.received ||
+                    token.sessionToken !== sessionToken ||
+                    token.handsInstance !== instance ||
                     token.sourceId !== camSourceId ||
                     !isContextStillValid(token.deviceId, token.deviceEpoch)
                 ) {
@@ -595,14 +691,28 @@
                 streamHealthy = true;
                 staleResetSent = false;
             });
+
+            if (sessionToken !== camSessionToken || !active || !isContextStillValid(targetDeviceId, targetEpoch)) {
+                retireHandsInstance(instance, null);
+                return null;
+            }
             hands = instance;
+            handsOwnerSessionToken = sessionToken;
+            lastAppliedOptions = { ...initOpts };
             mpReady = true;
-            return true;
+            return instance;
         } catch (err) {
-            mpReady = false;
-            hands = null;
+            if (createdInstance && createdInstance !== hands) {
+                retireHandsInstance(createdInstance, null);
+            }
+            // 旧初始化迟到失败时严禁覆盖新会话已就绪的 Hands 实例
+            if (sessionToken === camSessionToken) {
+                mpReady = false;
+                hands = null;
+                handsOwnerSessionToken = 0;
+            }
             console.warn("[SmartLamp] MediaPipe JS load failed:", err);
-            return false;
+            return null;
         }
     }
 
@@ -683,7 +793,26 @@
         }
     }
 
-    // R3：严格绑定有效 event_id 与原冻结触发帧的 SOS 上传（绝不退化为无 ID 相册上传，绝不补发报警）
+    function isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch) {
+        return Boolean(
+            active &&
+            sessionToken != null &&
+            sessionToken === camSessionToken &&
+            sourceId &&
+            sourceId === camSourceId &&
+            isContextStillValid(deviceId, deviceEpoch)
+        );
+    }
+
+    function clearFailedSosRetry(options = {}) {
+        const { forceResetBanner = false } = options;
+        lastFailedSosSnapshot = null;
+        if (forceResetBanner || sosUploadState === "failed" || sosUploadState === "uploading") {
+            updateSosUploadBanner("idle", "", false);
+        }
+    }
+
+    // R3：严格绑定有效 event_id、摄像头来源会话与原冻结触发帧的 SOS 上传（绝不退化为无 ID 相册上传，绝不补发报警）
     async function uploadSosSnapshot(params) {
         const {
             eventId = null,
@@ -691,6 +820,7 @@
             sourceId = null,
             frameId = null,
             deviceEpoch = null,
+            sessionToken = null,
             imageBase64 = null
         } = params || {};
 
@@ -699,9 +829,11 @@
             return false;
         }
         const cleanEventId = eventId.trim();
-        if (!deviceId || !isContextStillValid(deviceId, deviceEpoch)) {
-            lastFailedSosSnapshot = null;
-            updateSosUploadBanner("failed", "目标设备已变化，已取消旧事件现场抓拍上传", false);
+        if (!deviceId || !isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch)) {
+            clearFailedSosRetry();
+            if (!isContextStillValid(deviceId, deviceEpoch)) {
+                updateSosUploadBanner("failed", "目标设备已变化，已取消旧事件现场抓拍上传", false);
+            }
             return false;
         }
         if (!imageBase64 || estimateBase64Bytes(imageBase64) > MAX_SNAPSHOT_BYTES) {
@@ -719,8 +851,11 @@
         };
         try {
             const res = await api().post("/api/snapshot", payload);
-            if (!isContextStillValid(deviceId, deviceEpoch)) {
+            if (!isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch)) {
                 lastFailedSosSnapshot = null;
+                if (isContextStillValid(deviceId, deviceEpoch)) {
+                    api().loadSnapshots?.();
+                }
                 return false;
             }
             lastFailedSosSnapshot = null;
@@ -734,15 +869,16 @@
             return true;
         } catch (err) {
             if (err?.status === 409) {
-                lastFailedSosSnapshot = null;
+                clearFailedSosRetry({ forceResetBanner: true });
                 api()?.handleDeviceMismatch409?.(err.body, deviceEpoch);
                 return false;
             }
             if (err?.status === 401) {
-                lastFailedSosSnapshot = null;
+                clearFailedSosRetry({ forceResetBanner: true });
                 return false;
             }
-            if (!isContextStillValid(deviceId, deviceEpoch)) {
+            // 停流/换源/切灯后晚到的上传失败：严禁重建旧缓存或重新展示重试入口
+            if (!isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch)) {
                 lastFailedSosSnapshot = null;
                 return false;
             }
@@ -758,7 +894,8 @@
                     deviceId,
                     sourceId,
                     frameId,
-                    deviceEpoch
+                    deviceEpoch,
+                    sessionToken
                 };
                 updateSosUploadBanner("failed", `SOS 触发帧上传失败（${reason}），可重试仅传原图，绝不重复报警`, true);
             }
@@ -774,7 +911,7 @@
         if (!streamHealthy || !obs || obs.obsSeq <= lastReportedObsSeq) return;
         if (obs.sessionToken !== sessionToken || obs.sourceId !== camSourceId) return;
         if (!isContextStillValid(obs.deviceId, obs.deviceEpoch)) return;
-        if (reportInFlight) return;
+        if (activeReportToken && activeReportToken.sessionToken === sessionToken) return;
 
         const now = performance.now();
         const minGap = obs.gesture === "pinch_dim" ? PINCH_REPORT_INTERVAL_MS : NORMAL_REPORT_INTERVAL_MS;
@@ -802,9 +939,10 @@
             payload.brightness = obs.brightness;
         }
 
+        const myReportToken = { sessionToken, frameKey };
         lastReportAt = now;
         lastReportedObsSeq = obs.obsSeq;
-        reportInFlight = true;
+        activeReportToken = myReportToken;
         camHasReportedToServer = true;
         const sentAt = performance.now();
 
@@ -852,6 +990,7 @@
                     sourceId: frameMeta.source_id,
                     frameId: frameMeta.frame_id,
                     deviceEpoch: targetEpoch,
+                    sessionToken,
                     imageBase64: encodedJpeg
                 });
             } else {
@@ -870,7 +1009,9 @@
             }
             console.warn("[SmartLamp] client_gesture report failed:", err);
         } finally {
-            reportInFlight = false;
+            if (activeReportToken === myReportToken) {
+                activeReportToken = null;
+            }
         }
     }
 
@@ -884,7 +1025,7 @@
             return;
         }
 
-        if (!mpReady || !hands) {
+        if (!mpReady || !hands || handsOwnerSessionToken !== sessionToken) {
             await sendInactiveResetOnce(sessionToken, "识别引擎未就绪");
             if (active && sessionToken === camSessionToken) {
                 rafId = window.requestAnimationFrame(() => frameLoop(sessionToken));
@@ -911,7 +1052,9 @@
             return;
         }
 
-        if (!busyFrame) {
+        const isCurrentSessionBusy = Boolean(activeInferenceToken && activeInferenceToken.sessionToken === sessionToken);
+        if (!isCurrentSessionBusy) {
+            const currentHands = hands;
             // R3：推理输入前同步冻结当前视频帧到独立不可变离屏 Canvas
             const frozenFrame = freezeVideoFrame(video);
             if (!frozenFrame) {
@@ -920,19 +1063,23 @@
                 }
                 return;
             }
-            busyFrame = true;
             const inferToken = {
                 sessionToken,
+                handsInstance: currentHands,
                 sourceId: camSourceId,
                 deviceId: camSourceDeviceId,
                 deviceEpoch: camSourceEpoch,
                 capturedFrame: frozenFrame,
-                received: false
+                received: false,
+                promise: null
             };
+            activeInferenceToken = inferToken;
             pendingInference = inferToken;
             try {
-                await hands.send({ image: frozenFrame.canvas });
-                if (!active || sessionToken !== camSessionToken) {
+                const sendPromise = Promise.resolve(currentHands.send({ image: frozenFrame.canvas }));
+                inferToken.promise = sendPromise;
+                await sendPromise;
+                if (!active || sessionToken !== camSessionToken || hands !== currentHands) {
                     return;
                 }
                 if (inferToken.received) {
@@ -943,14 +1090,16 @@
                         processedFramesInWindow = 0;
                         fpsWindowStart = tNow;
                     }
-                    // 非阻塞触发单飞上报（由 reportInFlight 保证不并发、不积压），避免网络延迟拖垮本地 30fps 推理与骨架绘制
+                    // 非阻塞触发单飞上报（由 activeReportToken 保证不并发、不积压），避免网络延迟拖垮本地 30fps 推理与骨架绘制
                     void reportGestureTick(sessionToken);
                 } else {
                     await sendInactiveResetOnce(sessionToken, "推理未返回结果");
                 }
             } catch (err) {
                 console.warn("[SmartLamp] MediaPipe frame inference failed:", err);
-                await sendInactiveResetOnce(sessionToken, "推理异常，已暂停识别");
+                if (active && sessionToken === camSessionToken && hands === currentHands) {
+                    await sendInactiveResetOnce(sessionToken, "推理异常，已暂停识别");
+                }
             } finally {
                 if (inferToken.capturedFrame) {
                     // 未被 onResults 接管时立即释放，避免泄漏
@@ -960,7 +1109,9 @@
                 if (pendingInference === inferToken) {
                     pendingInference = null;
                 }
-                busyFrame = false;
+                if (activeInferenceToken === inferToken) {
+                    activeInferenceToken = null;
+                }
             }
         }
 
@@ -1095,7 +1246,8 @@
         }
     }
 
-    function resetFreshnessCounters() {
+    function resetFreshnessCounters(options = {}) {
+        const { clearFailedRetry = false } = options;
         videoFrameCounter = 0;
         lastProcessedRvfc = 0;
         lastObservedVideoTime = -1;
@@ -1105,13 +1257,64 @@
         lastReportedObsSeq = 0;
         staleResetSent = false;
         streamHealthy = false;
-        busyFrame = false;
-        reportInFlight = false;
+        activeInferenceToken = null;
+        activeReportToken = null;
         processedFramesInWindow = 0;
         fpsWindowStart = performance.now();
         currentFps = 0;
-        clearFrozenFrameCaches({ clearFailedRetry: false });
+        clearFrozenFrameCaches({ clearFailedRetry });
         clearLocalGestureVisuals(null);
+    }
+
+    function cleanupFailedCameraStart(sessionToken, prevMeta, toastMsg = null) {
+        // 严格核实会话归属，旧启动失败绝不得触碰新会话的 stream/active/camSourceId/Hands
+        if (sessionToken !== camSessionToken) return;
+        const video = $("#clientCamVideo");
+        active = false;
+        streamHealthy = false;
+        camSourceId = null;
+        camSourceDeviceId = null;
+        camHasReportedToServer = false;
+        window.__SMARTLAMP_CLIENT_CAM__ = false;
+        detachCurrentHands();
+        detachVideoFrameCallback(video);
+        if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+        releaseTracks(stream);
+        stream = null;
+        resetFreshnessCounters({ clearFailedRetry: true });
+        clearFailedSosRetry();
+        if (video) {
+            video.srcObject = null;
+            video.classList.add("hidden");
+        }
+        $("#clientCamOverlay")?.classList.add("hidden");
+        $("#visionFallback")?.classList.remove("hidden");
+        syncCamButtons();
+        if (
+            prevMeta &&
+            prevMeta.prevActive &&
+            prevMeta.prevHadReported &&
+            prevMeta.prevSourceId &&
+            prevMeta.prevDeviceId &&
+            isContextStillValid(prevMeta.prevDeviceId, prevMeta.prevEpoch)
+        ) {
+            api().post("/api/vision/client_gesture", {
+                device_id: prevMeta.prevDeviceId,
+                gesture: null,
+                active: false,
+                camera_ready: false,
+                fps: 0,
+                confidence: 0,
+                source_id: prevMeta.prevSourceId,
+                frame_id: prevMeta.prevClosingFrameId
+            }).catch(() => {});
+        }
+        if (toastMsg) {
+            api().toast(toastMsg);
+        }
     }
 
     async function startCamera(explicitDeviceId = null) {
@@ -1128,19 +1331,25 @@
         // 硬互斥：开启本机镜头前立即停止手动调试控制
         stopManualControls(false);
 
-        const prevActive = active;
-        const prevSourceId = camSourceId;
-        const prevDeviceId = camSourceDeviceId;
-        const prevEpoch = camSourceEpoch;
-        const prevHadReported = camHasReportedToServer;
-        const prevClosingFrameId = camNextFrameId;
+        const prevMeta = {
+            prevActive: active,
+            prevSourceId: camSourceId,
+            prevDeviceId: camSourceDeviceId,
+            prevEpoch: camSourceEpoch,
+            prevHadReported: camHasReportedToServer,
+            prevClosingFrameId: camNextFrameId
+        };
 
         // 开启/切换镜头立即分配全新跨页面唯一 source_id 且 frame_id 从 0 起算（R2）
         const sessionToken = ++camSessionToken;
+        const sessionDeviceId = ctx.deviceId;
+        const sessionEpoch = ctx.deviceEpoch;
+        active = false;
+        streamHealthy = false;
         camSourceId = generateSourceId("cam");
         camNextFrameId = 0;
-        camSourceDeviceId = ctx.deviceId;
-        camSourceEpoch = ctx.deviceEpoch;
+        camSourceDeviceId = sessionDeviceId;
+        camSourceEpoch = sessionEpoch;
         camHasReportedToServer = false;
         lastClaimNotice = "";
 
@@ -1150,95 +1359,135 @@
         }
         const video = $("#clientCamVideo");
         detachVideoFrameCallback(video);
+        detachCurrentHands();
         releaseTracks(stream);
         stream = null;
-        resetFreshnessCounters();
+        resetFreshnessCounters({ clearFailedRetry: true });
+        clearFailedSosRetry();
+        syncCamButtons();
 
-        let targetId = explicitDeviceId !== null ? explicitDeviceId : await pickCameraDeviceId();
-        let nextStream = null;
+        const isStillCurrent = () => sessionToken === camSessionToken && isContextStillValid(sessionDeviceId, sessionEpoch);
+
+        let targetId = explicitDeviceId;
+        if (targetId === null) {
+            try {
+                targetId = await pickCameraDeviceId();
+            } catch (err) {
+                if (sessionToken !== camSessionToken) return false;
+                cleanupFailedCameraStart(sessionToken, prevMeta, `无法枚举本机摄像头：${err.message || "请检查设备权限"}`);
+                return false;
+            }
+            if (!isStillCurrent()) {
+                if (sessionToken === camSessionToken) {
+                    cleanupFailedCameraStart(sessionToken, prevMeta, null);
+                }
+                return false;
+            }
+        }
+
+        let ownedStream = null;
         try {
-            nextStream = await openCameraStream(targetId);
+            ownedStream = await openCameraStream(targetId);
         } catch (err) {
-            active = false;
-            camSourceId = null;
-            camSourceDeviceId = null;
-            window.__SMARTLAMP_CLIENT_CAM__ = false;
-            if (video) {
-                video.srcObject = null;
-                video.classList.add("hidden");
+            if (sessionToken !== camSessionToken) {
+                // 旧启动请求迟到失败，绝不干扰新会话状态
+                return false;
             }
-            $("#clientCamOverlay")?.classList.add("hidden");
-            $("#visionFallback")?.classList.remove("hidden");
-            syncCamButtons();
-            if (prevActive && prevHadReported && prevSourceId && prevDeviceId && isContextStillValid(prevDeviceId, prevEpoch)) {
-                api().post("/api/vision/client_gesture", {
-                    device_id: prevDeviceId,
-                    gesture: null,
-                    active: false,
-                    camera_ready: false,
-                    fps: 0,
-                    confidence: 0,
-                    source_id: prevSourceId,
-                    frame_id: prevClosingFrameId
-                }).catch(() => {});
-            }
-            api().toast(`无法打开本机摄像头：${err.message || "请检查权限或切换其他镜头"}`);
+            cleanupFailedCameraStart(sessionToken, prevMeta, `无法打开本机摄像头：${err.message || "请检查权限或切换其他镜头"}`);
             return false;
         }
 
-        if (sessionToken !== camSessionToken || !isContextStillValid(camSourceDeviceId, camSourceEpoch)) {
-            releaseTracks(nextStream);
+        if (!isStillCurrent()) {
+            releaseTracks(ownedStream);
+            ownedStream = null;
+            if (sessionToken === camSessionToken) {
+                cleanupFailedCameraStart(sessionToken, prevMeta, null);
+            }
             return false;
         }
 
-        const currentTrackId = nextStream.getVideoTracks()[0]?.getSettings?.().deviceId || targetId;
-        const allCams = await refreshCameraList(selectedCameraId || currentTrackId);
-        if (sessionToken !== camSessionToken || !isContextStillValid(camSourceDeviceId, camSourceEpoch)) {
-            releaseTracks(nextStream);
+        const currentTrackId = ownedStream.getVideoTracks()[0]?.getSettings?.().deviceId || targetId;
+        let allCams = [];
+        try {
+            allCams = await refreshCameraList(selectedCameraId || currentTrackId);
+        } catch (_) {
+            allCams = [];
+        }
+        if (!isStillCurrent()) {
+            releaseTracks(ownedStream);
+            ownedStream = null;
+            if (sessionToken === camSessionToken) {
+                cleanupFailedCameraStart(sessionToken, prevMeta, null);
+            }
             return false;
         }
+
         if (!selectedCameraId && explicitDeviceId === null) {
             const curCam = allCams.find((d) => d.deviceId === currentTrackId);
             const physical = allCams.find((d) => d.label && !VIRTUAL_CAM_RE.test(d.label));
             if (curCam && VIRTUAL_CAM_RE.test(curCam.label || "") && physical && physical.deviceId !== currentTrackId) {
+                let physStream = null;
                 try {
-                    const physStream = await openCameraStream(physical.deviceId);
-                    releaseTracks(nextStream);
-                    nextStream = physStream;
+                    physStream = await openCameraStream(physical.deviceId);
+                } catch (_) {
+                    physStream = null;
+                }
+                if (!isStillCurrent()) {
+                    releaseTracks(physStream);
+                    releaseTracks(ownedStream);
+                    ownedStream = null;
+                    if (sessionToken === camSessionToken) {
+                        cleanupFailedCameraStart(sessionToken, prevMeta, null);
+                    }
+                    return false;
+                }
+                if (physStream) {
+                    releaseTracks(ownedStream);
+                    ownedStream = physStream;
                     if ($("#clientCamSelect")) $("#clientCamSelect").value = physical.deviceId;
-                } catch (_) {}
+                }
             }
         }
 
-        if (sessionToken !== camSessionToken || !isContextStillValid(camSourceDeviceId, camSourceEpoch)) {
-            releaseTracks(nextStream);
+        if (!isStillCurrent()) {
+            releaseTracks(ownedStream);
+            ownedStream = null;
+            if (sessionToken === camSessionToken) {
+                cleanupFailedCameraStart(sessionToken, prevMeta, null);
+            }
             return false;
         }
 
-        stream = nextStream;
-        bindTrackLifecycle(stream, sessionToken);
+        stream = ownedStream;
+        bindTrackLifecycle(ownedStream, sessionToken);
 
         const overlay = $("#clientCamOverlay");
         const fallback = $("#visionFallback");
         const serverFeed = $("#videoFeed");
         if (video) {
-            video.srcObject = stream;
+            video.srcObject = ownedStream;
             try {
                 await video.play();
             } catch (err) {
-                releaseTracks(stream);
-                stream = null;
-                active = false;
-                camSourceId = null;
-                camSourceDeviceId = null;
-                syncCamButtons();
-                api().toast(`摄像头画面启动失败：${err.message || "无法播放视频流"}`);
+                if (sessionToken !== camSessionToken) {
+                    if (ownedStream && ownedStream !== stream) {
+                        releaseTracks(ownedStream);
+                    }
+                    return false;
+                }
+                if (ownedStream && ownedStream !== stream) {
+                    releaseTracks(ownedStream);
+                }
+                cleanupFailedCameraStart(sessionToken, prevMeta, `摄像头画面启动失败：${err.message || "无法播放视频流"}`);
                 return false;
             }
         }
-        if (sessionToken !== camSessionToken || !isContextStillValid(camSourceDeviceId, camSourceEpoch)) {
-            releaseTracks(stream);
-            stream = null;
+        if (!isStillCurrent()) {
+            if (sessionToken === camSessionToken) {
+                cleanupFailedCameraStart(sessionToken, prevMeta, null);
+            } else if (ownedStream && ownedStream !== stream) {
+                releaseTracks(ownedStream);
+            }
             return false;
         }
 
@@ -1249,16 +1498,22 @@
         overlay?.classList.remove("hidden");
         syncCamButtons();
 
-        api().toast(prevActive ? "正在切换摄像头并分配全新手势来源..." : "本机摄像头已启动，正在加载离线 21 点手势识别引擎...");
-        const loaded = await ensureMediaPipe();
-        if (sessionToken !== camSessionToken || !active || !isContextStillValid(camSourceDeviceId, camSourceEpoch)) {
-            releaseTracks(stream);
-            stream = null;
+        api().toast(prevMeta.prevActive ? "正在切换摄像头并分配全新手势来源..." : "本机摄像头已启动，正在加载离线 21 点手势识别引擎...");
+        const createdHands = await ensureMediaPipeForSession(sessionToken, sessionDeviceId, sessionEpoch);
+        if (sessionToken !== camSessionToken || !active || !isContextStillValid(sessionDeviceId, sessionEpoch)) {
+            if (createdHands && createdHands !== hands) {
+                retireHandsInstance(createdHands, null);
+            }
+            if (sessionToken === camSessionToken) {
+                await stopCamera(false, { sendServerReset: false, silentToast: true, reason: "start_aborted" });
+            } else if (ownedStream && ownedStream !== stream) {
+                releaseTracks(ownedStream);
+            }
             return false;
         }
 
-        if (!loaded) {
-            await stopCamera(false, { sendServerReset: false, silentToast: true });
+        if (!createdHands) {
+            await stopCamera(false, { sendServerReset: false, silentToast: true, reason: "mediapipe_load_failed" });
             api().toast("离线手势模型加载失败，已停止摄像头并释放轨道，请检查 /static/vendor/mediapipe/");
             return false;
         }
@@ -1269,7 +1524,7 @@
         attachVideoFrameCallback(video, sessionToken);
         streamHealthy = isVideoStreamLive(video);
         syncCamButtons();
-        api().toast(prevActive ? "已切换摄像头，手势识别重新计时" : "离线 21 点手势识别已就绪（零外网 CDN · 零云端视频流量）");
+        api().toast(prevMeta.prevActive ? "已切换摄像头，手势识别重新计时" : "离线 21 点手势识别已就绪（零外网 CDN · 零云端视频流量）");
         frameLoop(sessionToken);
         return true;
     }
@@ -1298,10 +1553,13 @@
         const video = $("#clientCamVideo");
         const overlay = $("#clientCamOverlay");
         detachVideoFrameCallback(video);
+        detachCurrentHands();
         releaseTracks(stream);
         stream = null;
-        resetFreshnessCounters();
-        clearFrozenFrameCaches({ clearFailedRetry: reason === "conflict_409" || reason === "device_changed" || reason === "teardown" });
+        resetFreshnessCounters({ clearFailedRetry: true });
+        clearFailedSosRetry({
+            forceResetBanner: reason === "conflict_409" || reason === "device_changed" || reason === "teardown"
+        });
 
         if (video) {
             video.srcObject = null;
@@ -1383,7 +1641,9 @@
             banner.classList.toggle("is-real-hardware", isReal);
         }
         if (!armed) {
-            stopManualControls(false);
+            stopManualControls(true);
+        } else if (!sosArmed && activeManualSession?.kind === "hold" && activeManualSession?.gesture === "fist_sos") {
+            stopManualHold(true);
         }
     }
 
@@ -1395,7 +1655,37 @@
         }
     }
 
-    async function sendManualClientGesture(payload, reqSeq, sourceMeta, targetDeviceId, targetEpoch) {
+    function extractPointerId(event) {
+        if (event && typeof event.pointerId === "number" && Number.isFinite(event.pointerId)) {
+            return event.pointerId;
+        }
+        return null;
+    }
+
+    function isPointerRejected(event) {
+        return Boolean(event && event.pointerType === "mouse" && typeof event.button === "number" && event.button !== 0);
+    }
+
+    function doesEventMatchSession(session, event) {
+        if (!event) return true;
+        const pid = extractPointerId(event);
+        if (session.pointerId === null || pid === null) return true;
+        return session.pointerId === pid;
+    }
+
+    function isManualSessionStillValid(session) {
+        if (!session || activeManualSession !== session || session.opId !== manualOpSeq) return false;
+        if (document.hidden) return false;
+        if (!isManualDebugArmed()) return false;
+        if (session.kind === "hold" && session.gesture === "fist_sos" && !isManualSosArmed()) return false;
+        if (!session.targetEl || !session.targetEl.isConnected || session.targetEl.disabled) return false;
+        if (active || stream || camSourceId) return false;
+        if (!isContextStillValid(session.deviceId, session.deviceEpoch)) return false;
+        if (session.state === "active" && (!session.sourceId || session.sourceId !== manualSourceId)) return false;
+        return true;
+    }
+
+    async function sendManualClientGesture(payload, reqSeq, sourceMeta, targetDeviceId, targetEpoch, startedAt = 0) {
         if (!targetDeviceId || !sourceMeta) return null;
         try {
             const body = {
@@ -1417,7 +1707,7 @@
                 }
             } else if (payload.active) {
                 const pct = Math.round((res?.gesture_progress || 0) * 100);
-                const ms = Math.round(performance.now() - holdStartedAt);
+                const ms = startedAt > 0 ? Math.round(performance.now() - startedAt) : 0;
                 setManualStatus(`按住 ${ms}ms · 进度 ${pct}%`, "#38bdf8");
             }
             return res;
@@ -1432,112 +1722,147 @@
         }
     }
 
-    function stopManualHold(releaseServer = true) {
-        if (holdTimer) window.clearInterval(holdTimer);
-        holdTimer = null;
-        const prev = holdGesture;
-        const closingSourceId = manualSourceId;
-        const closingDeviceId = manualSourceDeviceId;
-        const closingEpoch = manualSourceEpoch;
-        const closingFrameMeta = closingSourceId ? allocateManualFrameMeta() : null;
-        holdGesture = null;
-        if (holdBtnEl) holdBtnEl.classList.remove("holding");
-        holdBtnEl = null;
-        manualRequestSeq += 1;
-        if (releaseServer && prev && closingFrameMeta && closingDeviceId && isContextStillValid(closingDeviceId, closingEpoch)) {
-            const seq = manualRequestSeq;
-            setManualStatus("已松手归零", "#94a3b8");
-            sendManualClientGesture(
-                { gesture: null, active: false, camera_ready: false, confidence: 0, fps: 0 },
-                seq,
-                closingFrameMeta,
-                closingDeviceId,
-                closingEpoch
-            );
-        }
-        manualSourceId = null;
-        manualSourceDeviceId = null;
-    }
+    function finishManualSession(options = {}) {
+        const { kind = null, releaseServer = false, event = null, targetEl = null, statusText = null } = options;
+        const session = activeManualSession;
+        if (!session) return false;
+        if (kind && session.kind !== kind) return false;
+        if (targetEl && session.targetEl !== targetEl) return false;
+        if (event && !doesEventMatchSession(session, event)) return false;
 
-    function stopManualPinch(releaseServer = true) {
-        if (manualPinchTimer) {
-            window.clearInterval(manualPinchTimer);
-            manualPinchTimer = null;
+        if (session.timer) {
+            window.clearInterval(session.timer);
+            session.timer = null;
         }
-        const wasActive = manualPinchActive;
-        const closingSourceId = manualSourceId;
-        const closingDeviceId = manualSourceDeviceId;
-        const closingEpoch = manualSourceEpoch;
-        const closingFrameMeta = closingSourceId ? allocateManualFrameMeta() : null;
-        manualPinchActive = false;
+        if (session.kind === "hold" && session.targetEl) {
+            session.targetEl.classList.remove("holding");
+        }
+
+        const wasActive = session.state === "active";
+        const closingSourceId = wasActive ? session.sourceId : null;
+        const closingDeviceId = session.deviceId;
+        const closingEpoch = session.deviceEpoch;
+        const closingKind = session.kind;
+        const closingStartedAt = session.startedAt;
+        const closingFrameMeta = (wasActive && closingSourceId && closingSourceId === manualSourceId)
+            ? allocateManualFrameMeta()
+            : null;
+
+        activeManualSession = null;
+        manualOpSeq += 1;
         manualRequestSeq += 1;
+        if (closingSourceId && manualSourceId === closingSourceId) {
+            manualSourceId = null;
+            manualSourceDeviceId = null;
+        }
+
         if (releaseServer && wasActive && closingFrameMeta && closingDeviceId && isContextStillValid(closingDeviceId, closingEpoch)) {
             const seq = manualRequestSeq;
+            setManualStatus(statusText || (closingKind === "pinch" ? "手动捏合结束" : "已松手归零"), "#94a3b8");
             sendManualClientGesture(
                 { gesture: null, active: false, camera_ready: false, confidence: 0, fps: 0 },
                 seq,
                 closingFrameMeta,
                 closingDeviceId,
-                closingEpoch
+                closingEpoch,
+                closingStartedAt
             );
-            setManualStatus("手动捏合结束", "#94a3b8");
+        } else if (!wasActive && releaseServer) {
+            setManualStatus(closingKind === "pinch" ? "已取消手动捏合" : "已取消按住", "#94a3b8");
         }
-        manualSourceId = null;
-        manualSourceDeviceId = null;
+        return true;
+    }
+
+    function stopManualHold(releaseServer = true, event = null, targetEl = null) {
+        return finishManualSession({ kind: "hold", releaseServer, event, targetEl });
+    }
+
+    function stopManualPinch(releaseServer = true, event = null, targetEl = null) {
+        return finishManualSession({ kind: "pinch", releaseServer, event, targetEl });
     }
 
     function stopManualControls(releaseServer = false) {
-        stopManualHold(releaseServer);
-        stopManualPinch(releaseServer);
+        return finishManualSession({ kind: null, releaseServer });
     }
 
     async function ensureCameraStoppedForManual() {
-        if (active || stream) {
-            await stopCamera(false, { sendServerReset: true, silentToast: true, reason: "manual_takeover" });
-            api()?.toast?.("已进入手动手势调试，本机镜头已停止（调试结束后请重新开启镜头）");
+        if (active || stream || camSourceId) {
+            const wasLive = active || Boolean(stream);
+            await stopCamera(false, { sendServerReset: wasLive, silentToast: true, reason: "manual_takeover" });
+            if (wasLive) {
+                api()?.toast?.("已进入手动手势调试，本机镜头已停止（调试结束后请重新开启镜头）");
+            }
         }
     }
 
-    async function startManualHold(btn) {
+    async function startManualHold(btn, event = null) {
+        if (!btn || btn.disabled || isPointerRejected(event) || document.hidden) return false;
         const gesture = btn.dataset.holdGesture;
         if (!isManualDebugArmed()) {
             api().toast("请先勾选确认解锁「真机手势链路调试台」");
-            return;
+            return false;
         }
         if (gesture === "fist_sos" && !isManualSosArmed()) {
             api().toast("SOS 真机测试需额外勾选解锁，以防误发真实报警通知");
-            return;
+            return false;
         }
         const ctx = getConfirmedContext();
         if (!ctx.writable || !ctx.deviceId) {
             api().toast("目标设备未确认或正在恢复冲突，已禁止手动调试上报");
-            return;
+            return false;
         }
-        await ensureCameraStoppedForManual();
-        if (!isContextStillValid(ctx.deviceId, ctx.deviceEpoch)) return;
 
-        stopManualControls(false);
-        holdGesture = gesture;
-        holdBtnEl = btn;
-        holdStartedAt = performance.now();
-        manualSourceId = generateSourceId("man");
+        // 先终止任何既有手动活动（另一次接管），随后在任何 await 前同步登记操作身份与指针
+        if (activeManualSession) {
+            finishManualSession({ releaseServer: false });
+        }
+        const opId = ++manualOpSeq;
+        const session = {
+            opId,
+            kind: "hold",
+            state: "preparing",
+            pointerId: extractPointerId(event),
+            targetEl: btn,
+            gesture,
+            deviceId: ctx.deviceId,
+            deviceEpoch: ctx.deviceEpoch,
+            sourceId: null,
+            startedAt: performance.now(),
+            timer: null,
+            hasReported: false,
+            inFlight: false
+        };
+        activeManualSession = session;
+
+        await ensureCameraStoppedForManual();
+        // 每个 await 后重新核验按压身份、解锁、页面可见性、设备上下文与输入源状态
+        if (!isManualSessionStillValid(session)) {
+            return false;
+        }
+
+        session.state = "active";
+        session.startedAt = performance.now();
+        session.sourceId = generateSourceId("man");
+        manualSourceId = session.sourceId;
         manualNextFrameId = 0;
-        manualSourceDeviceId = ctx.deviceId;
-        manualSourceEpoch = ctx.deviceEpoch;
+        manualSourceDeviceId = session.deviceId;
+        manualSourceEpoch = session.deviceEpoch;
         broadcastSourceClaim("manual", manualSourceDeviceId, manualSourceId);
 
         const seq = ++manualRequestSeq;
         btn.classList.add("holding");
         const tick = () => {
-            if (!holdGesture || seq !== manualRequestSeq) return;
-            if (!isContextStillValid(manualSourceDeviceId, manualSourceEpoch)) {
-                stopManualControls(false);
+            if (!isManualSessionStillValid(session) || seq !== manualRequestSeq) {
+                if (activeManualSession === session) {
+                    finishManualSession({ kind: "hold", releaseServer: true });
+                }
                 return;
             }
             const meta = allocateManualFrameMeta();
+            session.hasReported = true;
             sendManualClientGesture(
                 {
-                    gesture: holdGesture,
+                    gesture: session.gesture,
                     active: true,
                     camera_ready: true,
                     confidence: 0.99,
@@ -1545,19 +1870,107 @@
                 },
                 seq,
                 meta,
-                manualSourceDeviceId,
-                manualSourceEpoch
+                session.deviceId,
+                session.deviceEpoch,
+                session.startedAt
             );
         };
         tick();
-        holdTimer = window.setInterval(tick, NORMAL_REPORT_INTERVAL_MS);
+        if (activeManualSession === session && session.opId === manualOpSeq) {
+            session.timer = window.setInterval(tick, NORMAL_REPORT_INTERVAL_MS);
+        }
+        return true;
+    }
+
+    async function startManualPinch(pinchSlider, event = null) {
+        if (!pinchSlider || pinchSlider.disabled || isPointerRejected(event) || document.hidden) return false;
+        if (!isManualDebugArmed()) return false;
+        const ctx = getConfirmedContext();
+        if (!ctx.writable || !ctx.deviceId) {
+            api().toast("目标设备未确认或正在恢复冲突，已禁止手动捏合上报");
+            return false;
+        }
+
+        // 先终止任何既有手动活动（另一次接管），随后在任何 await 前同步登记操作身份与指针
+        if (activeManualSession) {
+            finishManualSession({ releaseServer: false });
+        }
+        const opId = ++manualOpSeq;
+        const session = {
+            opId,
+            kind: "pinch",
+            state: "preparing",
+            pointerId: extractPointerId(event),
+            targetEl: pinchSlider,
+            gesture: "pinch_dim",
+            deviceId: ctx.deviceId,
+            deviceEpoch: ctx.deviceEpoch,
+            sourceId: null,
+            startedAt: performance.now(),
+            timer: null,
+            hasReported: false,
+            inFlight: false
+        };
+        activeManualSession = session;
+
+        await ensureCameraStoppedForManual();
+        if (!isManualSessionStillValid(session)) {
+            return false;
+        }
+
+        session.state = "active";
+        session.startedAt = performance.now();
+        session.sourceId = generateSourceId("man");
+        manualSourceId = session.sourceId;
+        manualNextFrameId = 0;
+        manualSourceDeviceId = session.deviceId;
+        manualSourceEpoch = session.deviceEpoch;
+        broadcastSourceClaim("manual", manualSourceDeviceId, manualSourceId);
+
+        const seq = ++manualRequestSeq;
+        const sendPinch = () => {
+            if (!isManualSessionStillValid(session) || seq !== manualRequestSeq) {
+                if (activeManualSession === session) {
+                    finishManualSession({ kind: "pinch", releaseServer: true });
+                }
+                return;
+            }
+            const val = Number(pinchSlider.value);
+            if ($("#manualPinchVal")) $("#manualPinchVal").textContent = `${val}%`;
+            if (session.inFlight) return;
+            session.inFlight = true;
+            session.hasReported = true;
+            const meta = allocateManualFrameMeta();
+            sendManualClientGesture(
+                {
+                    gesture: "pinch_dim",
+                    active: true,
+                    camera_ready: true,
+                    brightness: val,
+                    confidence: 0.99,
+                    fps: 30
+                },
+                seq,
+                meta,
+                session.deviceId,
+                session.deviceEpoch,
+                session.startedAt
+            ).finally(() => {
+                session.inFlight = false;
+            });
+        };
+        sendPinch();
+        if (activeManualSession === session && session.opId === manualOpSeq) {
+            session.timer = window.setInterval(sendPinch, PINCH_REPORT_INTERVAL_MS);
+        }
+        return true;
     }
 
     function onDeviceConflict409() {
         stopManualControls(false);
         clearFrozenFrameCaches({ clearFailedRetry: true });
-        updateSosUploadBanner("idle", "", false);
-        if (active || stream) {
+        clearFailedSosRetry({ forceResetBanner: true });
+        if (active || stream || camSourceId) {
             stopCamera(false, { sendServerReset: false, silentToast: true, reason: "conflict_409" });
         }
     }
@@ -1566,8 +1979,8 @@
         const { sendServerReset = false } = options;
         stopManualControls(false);
         clearFrozenFrameCaches({ clearFailedRetry: true });
-        updateSosUploadBanner("idle", "", false);
-        if (active || stream) {
+        clearFailedSosRetry({ forceResetBanner: true });
+        if (active || stream || camSourceId) {
             stopCamera(false, { sendServerReset, silentToast: true, reason: "device_changed" });
         }
     }
@@ -1581,96 +1994,63 @@
         if (sosBox) sosBox.checked = false;
         syncManualDebugLocks();
         clearFrozenFrameCaches({ clearFailedRetry: true });
-        updateSosUploadBanner("idle", "", false);
+        clearFailedSosRetry({ forceResetBanner: true });
         return stopCamera(isUnloading, { sendServerReset, silentToast: true, reason: "teardown" });
     }
 
     // 绑定调试台与重试按钮事件
     $("#manualDebugArmCheckbox")?.addEventListener("change", () => {
         syncManualDebugLocks();
-        if (isManualDebugArmed() && (active || stream)) {
+        if (isManualDebugArmed() && (active || stream || camSourceId)) {
             ensureCameraStoppedForManual();
         }
     });
     $("#manualSosUnlockCheckbox")?.addEventListener("change", () => syncManualDebugLocks());
     $("#retrySosSnapshotBtn")?.addEventListener("click", () => {
-        if (!lastFailedSosSnapshot) return;
-        uploadSosSnapshot({ ...lastFailedSosSnapshot });
+        if (!lastFailedSosSnapshot || sosUploadState === "uploading") return;
+        const snap = { ...lastFailedSosSnapshot };
+        if (!isSosSourceStillActive(snap.sessionToken, snap.sourceId, snap.deviceId, snap.deviceEpoch)) {
+            clearFailedSosRetry();
+            return;
+        }
+        uploadSosSnapshot(snap);
     });
 
     document.querySelectorAll(".hold-sim-btn").forEach((btn) => {
         btn.addEventListener("pointerdown", (e) => {
-            if (btn.disabled) return;
+            if (btn.disabled || isPointerRejected(e)) return;
             e.preventDefault();
-            startManualHold(btn);
+            startManualHold(btn, e);
         });
-        btn.addEventListener("pointerup", () => stopManualHold(true));
-        btn.addEventListener("pointerleave", () => {
-            if (holdBtnEl === btn) stopManualHold(true);
-        });
-        btn.addEventListener("pointercancel", () => stopManualHold(true));
+        btn.addEventListener("pointerup", (e) => stopManualHold(true, e, btn));
+        btn.addEventListener("pointerleave", (e) => stopManualHold(true, e, btn));
+        btn.addEventListener("pointercancel", (e) => stopManualHold(true, e, btn));
     });
 
     const pinchSlider = $("#manualPinchSlider");
     if (pinchSlider) {
-        let pinchSending = false;
-        const sendPinch = (seq) => {
-            if (!manualPinchActive || seq !== manualRequestSeq || !isManualDebugArmed()) return;
-            if (!isContextStillValid(manualSourceDeviceId, manualSourceEpoch)) {
-                stopManualPinch(false);
-                return;
-            }
-            const val = Number(pinchSlider.value);
-            if ($("#manualPinchVal")) $("#manualPinchVal").textContent = `${val}%`;
-            if (pinchSending) return;
-            pinchSending = true;
-            const meta = allocateManualFrameMeta();
-            sendManualClientGesture(
-                {
-                    gesture: "pinch_dim",
-                    active: true,
-                    camera_ready: true,
-                    brightness: val,
-                    confidence: 0.99,
-                    fps: 30
-                },
-                seq,
-                meta,
-                manualSourceDeviceId,
-                manualSourceEpoch
-            ).finally(() => {
-                pinchSending = false;
-            });
-        };
-        pinchSlider.addEventListener("pointerdown", async () => {
-            if (pinchSlider.disabled || !isManualDebugArmed()) return;
-            const ctx = getConfirmedContext();
-            if (!ctx.writable || !ctx.deviceId) {
-                api().toast("目标设备未确认或正在恢复冲突，已禁止手动捏合上报");
-                return;
-            }
-            await ensureCameraStoppedForManual();
-            if (!isContextStillValid(ctx.deviceId, ctx.deviceEpoch)) return;
-            stopManualHold(false);
-            manualPinchActive = true;
-            holdStartedAt = performance.now();
-            manualSourceId = generateSourceId("man");
-            manualNextFrameId = 0;
-            manualSourceDeviceId = ctx.deviceId;
-            manualSourceEpoch = ctx.deviceEpoch;
-            broadcastSourceClaim("manual", manualSourceDeviceId, manualSourceId);
-            const seq = ++manualRequestSeq;
-            sendPinch(seq);
-            if (manualPinchTimer) window.clearInterval(manualPinchTimer);
-            manualPinchTimer = window.setInterval(() => sendPinch(seq), PINCH_REPORT_INTERVAL_MS);
+        pinchSlider.addEventListener("pointerdown", (e) => {
+            if (pinchSlider.disabled || isPointerRejected(e) || !isManualDebugArmed()) return;
+            startManualPinch(pinchSlider, e);
         });
         pinchSlider.addEventListener("input", () => {
             if ($("#manualPinchVal")) $("#manualPinchVal").textContent = `${pinchSlider.value}%`;
         });
-        pinchSlider.addEventListener("pointerup", () => stopManualPinch(true));
-        pinchSlider.addEventListener("pointercancel", () => stopManualPinch(true));
-        pinchSlider.addEventListener("change", () => stopManualPinch(true));
+        pinchSlider.addEventListener("pointerup", (e) => stopManualPinch(true, e, pinchSlider));
+        pinchSlider.addEventListener("pointercancel", (e) => stopManualPinch(true, e, pinchSlider));
+        pinchSlider.addEventListener("change", () => stopManualPinch(true, null, pinchSlider));
     }
+
+    window.addEventListener("pointerup", (e) => {
+        if (activeManualSession) {
+            finishManualSession({ releaseServer: true, event: e });
+        }
+    });
+    window.addEventListener("pointercancel", (e) => {
+        if (activeManualSession) {
+            finishManualSession({ releaseServer: true, event: e });
+        }
+    });
 
     $("#toggleClientCamBtn")?.addEventListener("click", () => startCamera());
     $("#headerClientCamBtn")?.addEventListener("click", () => {
@@ -1722,11 +2102,22 @@
             active,
             streamHealthy,
             usingRvfc,
+            camSessionToken,
             camSourceId,
             camNextFrameId,
             camSourceDeviceId,
             manualSourceId,
             manualNextFrameId,
+            activeManualKind: activeManualSession?.kind || null,
+            activeManualState: activeManualSession?.state || null,
+            hasActiveInference: Boolean(activeInferenceToken),
+            activeVideoTrackCount: stream && typeof stream.getVideoTracks === "function"
+                ? stream.getVideoTracks().filter((t) => t.readyState === "live").length
+                : 0,
+            handsCreatedCount,
+            retiredHandsPendingCount: retiredHandsEntries.size,
+            retiredHandsClosedCount,
+            retiredHandsForceClosedCount,
             inFlightFrameCacheSize: inFlightFrameCache.size,
             hasLatestObservationFrame: Boolean(latestObservation?.capturedFrame),
             hasFailedSosRetry: Boolean(lastFailedSosSnapshot),
