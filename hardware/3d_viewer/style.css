@@ -801,3 +801,64 @@ input[type="range"] {
   .sidebar-right { width: 270px; }
   .guide-hint { display: none; }
 }
+
+
+/* ==================== Stage 1 3D 联动与实体 CAD 状态条 (FE02/FE03/FE07/FE09) ==================== */
+.bridge-status-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.bridge-status-box[data-state="confirmed"] {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.bridge-status-box[data-state="mismatch"],
+.bridge-status-box[data-state="error"],
+.bridge-status-box[data-state="auth_required"] {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.12);
+}
+
+.bridge-status-box[data-state="unconfirmed"],
+.bridge-status-box[data-state="selecting"] {
+  border-color: rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.1);
+}
+
+.bridge-status-text {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.bridge-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.bridge-status-actions.hidden,
+.hidden {
+  display: none !important;
+}
+
+.cad-status-text {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+  padding-top: 5px;
+}
+
+.btn:disabled,
+input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

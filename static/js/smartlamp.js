@@ -4,6 +4,7 @@
     const $ = (selector, root = document) => root.querySelector(selector);
     const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
     const stateUrl = "/api/state";
+    const TELEMETRY_STALE_SEC = 5.0;
 
     const GESTURE_LABELS = {
         open_palm: "五指张开",
@@ -31,19 +32,33 @@
     let eventSource = null;
     let fallbackTimer = null;
     let reconnectTimer = null;
+    let streamWatchdogTimer = null;
     let pollInFlight = false;
     let streamMode = null;
+    let syncEpoch = 0;
     let toastTimer = null;
     let logCount = 0;
+
+    // 设备切换与防旧响应覆盖控制（FE02）
+    let currentDeviceId = null;
+    let deviceEpoch = 0;
+    let deviceSwitching = false;
+    let switchingTargetDeviceId = null;
+
+    // 纯本地前端手势演示（FE04：零网络请求、零硬件写入）
     let simulatedGestureTimer = null;
     let simulatedGestureCard = null;
     let simulatedGestureName = null;
+    let localDemoProgress = 0;
+    let localDemoActive = false;
+
     let sceneDebounceTimer = null;
     let sceneRequestInFlight = false;
     let pendingScene = null;
     let demoDark = false;
     let lastCameraReady = null;
     let lastLoadedSnapshotUrl = null;
+    let lastControlFeedback = "";
 
     function toast(message) {
         const node = $("#toast");
@@ -51,7 +66,15 @@
         node.textContent = message;
         node.classList.add("show");
         window.clearTimeout(toastTimer);
-        toastTimer = window.setTimeout(() => node.classList.remove("show"), 2600);
+        toastTimer = window.setTimeout(() => node.classList.remove("show"), 3000);
+    }
+
+    function setControlFeedback(message, level = "info") {
+        lastControlFeedback = message || "";
+        const el = $("#controlFeedbackBanner");
+        if (!el) return;
+        el.textContent = message || "等待控制指令";
+        el.dataset.level = level;
     }
 
     async function requestJson(url, options = {}) {
@@ -63,13 +86,23 @@
         try {
             body = await response.json();
         } catch (error) {
-            throw new Error(`服务器返回了无法解析的响应（${response.status}）`);
+            if (response.status === 401) {
+                stopAllSync({ notifyServer: false });
+                window.dispatchEvent(new CustomEvent("smartlamp:auth-required"));
+            }
+            const err = new Error(`服务器返回了无法解析的响应（${response.status}）`);
+            err.status = response.status;
+            throw err;
         }
         if (response.status === 401) {
+            stopAllSync({ notifyServer: false });
             window.dispatchEvent(new CustomEvent("smartlamp:auth-required"));
         }
         if (!response.ok || body.ok === false) {
-            throw new Error(body.error || `请求失败（${response.status}）`);
+            const err = new Error(body.error || `请求失败（${response.status}）`);
+            err.status = response.status;
+            err.body = body;
+            throw err;
         }
         return body;
     }
@@ -80,7 +113,9 @@
 
     function reportError(error) {
         console.error("[SmartLamp]", error);
-        toast(error.message || "操作失败");
+        const msg = error?.message || "操作失败";
+        setControlFeedback(`失败：${msg}`, "err");
+        toast(msg);
     }
 
     function setDot(node, status) {
@@ -98,7 +133,8 @@
             sse: ["ok", "SSE 实时"],
             polling: ["warn", "轮询降级"],
             offline: ["err", "连接断开"],
-            connecting: ["warn", "连接中"]
+            connecting: ["warn", "连接中"],
+            stopped: ["warn", "已暂停"]
         };
         const [dotState, text] = mapping[mode] || ["warn", "连接中"];
         setDot(dot, dotState);
@@ -136,6 +172,103 @@
         return activeSliders.has(id) || Boolean(active && active.id === id) || Date.now() < (sliderLockUntil[id] || 0);
     }
 
+    function clearSliderLocks() {
+        activeSliders.clear();
+        Object.keys(sliderLockUntil).forEach((k) => {
+            sliderLockUntil[k] = 0;
+        });
+    }
+
+    function hasFiniteNumber(val) {
+        return typeof val === "number" && Number.isFinite(val);
+    }
+
+    // 评估当前设备链路与遥测有效性（FE07）
+    function assessTelemetryState(state) {
+        const links = state?.links || {};
+        const lamp = state?.lamp || {};
+        const isDemo = Boolean(links.demo_mode || links.active_transport === "demo");
+        if (isDemo) {
+            return {
+                kind: "demo",
+                label: "离线仿真",
+                dot: "warn",
+                telemetryTrusted: true,
+                sensorValid: true
+            };
+        }
+        const hasTelTime = links.mcu_last_telemetry_at !== null && links.mcu_last_telemetry_at !== undefined;
+        if (!hasTelTime || links.telemetry_valid === false || lamp.telemetry_ready === false) {
+            return {
+                kind: "awaiting_telemetry",
+                label: "网关在线 · 等待首帧",
+                dot: "warn",
+                telemetryTrusted: false,
+                sensorValid: false
+            };
+        }
+        const stateTs = hasFiniteNumber(state?.timestamp) ? state.timestamp : null;
+        const telTs = hasFiniteNumber(Number(links.mcu_last_telemetry_at)) ? Number(links.mcu_last_telemetry_at) : null;
+        const staleByAge = stateTs !== null && telTs !== null && (stateTs - telTs) > TELEMETRY_STALE_SEC;
+        if (links.telemetry_stale === true || staleByAge) {
+            return {
+                kind: "stale",
+                label: "真机在线 · 遥测过期",
+                dot: "err",
+                telemetryTrusted: false,
+                sensorValid: false
+            };
+        }
+        if (links.sensor_fault === true || lamp.sensor_valid === false) {
+            return {
+                kind: "sensor_fault",
+                label: "真机在线 · 传感器失效",
+                dot: "err",
+                telemetryTrusted: true,
+                sensorValid: false
+            };
+        }
+        return {
+            kind: "live",
+            label: "真机在线 · 遥测正常",
+            dot: "ok",
+            telemetryTrusted: true,
+            sensorValid: true
+        };
+    }
+
+    // 解析后端命令回执，绝不凭历史 mcu_last_ack 冒充本次成功（FE07）
+    function describeCommandFeedback(result, actionName) {
+        const delivery = result?.delivery || result?.command_result || null;
+        const status = result?.command_status || delivery?.status || null;
+        if (status === "rejected" || result?.rejected === true) {
+            return { level: "err", text: `${actionName}被设备拒绝：${delivery?.error || result?.error || "ERR"}` };
+        }
+        if (status === "timeout" || status === "unknown" || result?.timeout === true) {
+            return { level: "warn", text: `${actionName}超时，执行结果未知，请观察最新遥测` };
+        }
+        if (status === "partial" || result?.partial === true) {
+            return { level: "warn", text: `${actionName}部分字段执行成功，请核对当前状态` };
+        }
+        if (status === "confirmed" || result?.confirmed === true) {
+            return { level: "ok", text: `${actionName}已获设备确认` };
+        }
+        const isDemo = Boolean((result?.state || latestState)?.links?.demo_mode);
+        if (isDemo || status === "simulated") {
+            return { level: "info", text: `${actionName}已在仿真模式更新` };
+        }
+        return { level: "warn", text: `${actionName}已提交（待设备回执确认）` };
+    }
+
+    function applyVisionConfidence(value) {
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) return;
+        window.__SMARTLAMP_PENDING_MIN_CONF__ = parsed;
+        if (window.SmartLampClientVision?.setMinConfidence) {
+            window.SmartLampClientVision.setMinConfidence(parsed);
+        }
+    }
+
     function updateControlLabels() {
         const bright = $("#brightSlider");
         const cct = $("#cctSlider");
@@ -155,92 +288,155 @@
     }
 
     function applyLampGlow(power, brightness, cct) {
-        const rgb = cctToRgb(cct);
+        const safeCct = hasFiniteNumber(cct) ? cct : 4200;
+        const safeBright = hasFiniteNumber(brightness) ? brightness : 0;
+        const rgb = cctToRgb(safeCct);
         const color = `rgb(${rgb.join(", ")})`;
         document.documentElement.style.setProperty("--lamp-rgb", rgb.join(", "));
-        document.documentElement.style.setProperty("--lamp-alpha", String(Math.max(0.1, Number(brightness) / 100)));
+        document.documentElement.style.setProperty("--lamp-alpha", String(Math.max(0.1, safeBright / 100)));
         document.documentElement.style.setProperty("--lamp-power", power ? "1" : "0");
         const diffuser = $("#lampDiffuser");
         if (diffuser) diffuser.setAttribute("fill", power ? color : "#272f40");
     }
 
-    function syncActiveScene(lamp) {
+    function syncActiveScene(lamp, telemetryTrusted) {
         let matched = null;
-        if (lamp.mode === "AUTO") matched = "auto_eye";
-        else if (lamp.mode === "FOCUS") matched = "focus";
-        else if (lamp.mode === "NIGHT") matched = "night";
-        else if (lamp.mode === "MANUAL" && Number(lamp.cct) === 3800 && Number(lamp.brightness) === 68) matched = "reading";
+        if (telemetryTrusted && lamp) {
+            if (lamp.mode === "AUTO") matched = "auto_eye";
+            else if (lamp.mode === "FOCUS") matched = "focus";
+            else if (lamp.mode === "NIGHT") matched = "night";
+            else if (lamp.mode === "MANUAL" && Number(lamp.cct) === 3800 && Number(lamp.brightness) === 68) matched = "reading";
+        }
         $$(".scene-btn[data-scene]").forEach((button) => {
             button.classList.toggle("active", button.dataset.scene === matched);
         });
     }
 
-    function updateLampVisual(lamp) {
+    function updateLampVisual(lamp, telState) {
         if (!lamp) return;
+        const awaitingFirst = telState.kind === "awaiting_telemetry";
+        const rawBright = hasFiniteNumber(lamp.brightness) ? lamp.brightness : null;
+        const rawCct = hasFiniteNumber(lamp.cct) ? lamp.cct : null;
+        const rawLux = hasFiniteNumber(lamp.current_lux) ? lamp.current_lux : null;
+        const rawTargetLux = hasFiniteNumber(lamp.target_lux) ? lamp.target_lux : null;
+        const powerKnown = !awaitingFirst && typeof lamp.power === "boolean";
+        const power = powerKnown ? lamp.power : false;
+
         const previewBright = isSliderProtected("brightSlider") && $("#brightSlider")
             ? Number($("#brightSlider").value)
-            : Number(lamp.brightness);
+            : (awaitingFirst ? null : rawBright);
         const previewCct = isSliderProtected("cctSlider") && $("#cctSlider")
             ? Number($("#cctSlider").value)
-            : Number(lamp.cct);
-        applyLampGlow(Boolean(lamp.power), previewBright, previewCct);
+            : (awaitingFirst ? null : rawCct);
+
+        applyLampGlow(power, previewBright ?? 0, previewCct ?? 4200);
 
         const visualizer = $("#lampVisualizer");
         if (visualizer) {
-            visualizer.classList.toggle("is-on", Boolean(lamp.power));
-            visualizer.classList.toggle("is-off", !lamp.power);
+            visualizer.classList.toggle("is-on", power);
+            visualizer.classList.toggle("is-off", !power);
             visualizer.classList.toggle("is-alarm", Boolean(lamp.alarm_active));
         }
         if ($("#alarmBadge")) $("#alarmBadge").classList.toggle("hidden", !lamp.alarm_active);
 
         const button = $("#powerToggleBtn");
         if (button) {
-            button.classList.toggle("on", Boolean(lamp.power));
+            button.classList.toggle("on", power);
             const label = $("#powerToggleLabel");
-            if (label) label.textContent = lamp.power ? "光源已开启" : "光源已关闭";
+            if (label) {
+                label.textContent = awaitingFirst ? "等待首帧状态" : (power ? "光源已开启" : "光源已关闭");
+            }
         }
 
-        if ($("#bigBrightVal")) $("#bigBrightVal").textContent = previewBright;
-        if ($("#bigCctVal")) $("#bigCctVal").textContent = `${previewCct}K`;
-        if ($("#bigLuxVal")) $("#bigLuxVal").textContent = `${lamp.current_lux} Lux`;
-        if ($("#lampModeChip")) $("#lampModeChip").textContent = lamp.mode;
-        if ($("#metricLux")) $("#metricLux").textContent = `${lamp.current_lux} Lux`;
-        if ($("#metricLuxSub")) $("#metricLuxSub").textContent = `目标 ${lamp.target_lux} Lux · 死区 ±15`;
+        if ($("#bigBrightVal")) $("#bigBrightVal").textContent = previewBright === null ? "—" : String(previewBright);
+        if ($("#bigCctVal")) $("#bigCctVal").textContent = previewCct === null ? "— K" : `${previewCct}K`;
+        if ($("#bigLuxVal")) {
+            if (awaitingFirst || !telState.sensorValid || rawLux === null) {
+                $("#bigLuxVal").textContent = telState.kind === "sensor_fault" ? "传感器异常" : "— Lux";
+            } else {
+                $("#bigLuxVal").textContent = `${rawLux} Lux`;
+            }
+        }
+        if ($("#lampModeChip")) {
+            $("#lampModeChip").textContent = awaitingFirst ? "待首帧" : (lamp.mode || "—");
+        }
+        if ($("#metricLux")) {
+            if (awaitingFirst || !telState.sensorValid || rawLux === null) {
+                $("#metricLux").textContent = telState.kind === "sensor_fault" ? "传感器故障" : "—";
+            } else {
+                $("#metricLux").textContent = `${rawLux} Lux`;
+            }
+        }
+        if ($("#metricLuxSub")) {
+            if (awaitingFirst) {
+                $("#metricLuxSub").textContent = "等待 MCU 首帧遥测";
+            } else if (telState.kind === "stale") {
+                $("#metricLuxSub").textContent = `遥测已过期 · 目标 ${rawTargetLux ?? "—"} Lux`;
+            } else if (telState.kind === "sensor_fault") {
+                $("#metricLuxSub").textContent = "BH1750 读数失效，PID 已暂停";
+            } else {
+                $("#metricLuxSub").textContent = `目标 ${rawTargetLux ?? "—"} Lux · 死区 ±15`;
+            }
+        }
 
         if ($("#metricPwmSplit")) {
-            if (!lamp.power) {
+            if (awaitingFirst || rawBright === null || rawCct === null) {
+                $("#metricPwmSplit").textContent = "— / —";
+            } else if (!power) {
                 $("#metricPwmSplit").textContent = "0% / 0%";
             } else {
-                const total = 100 * Math.pow(Math.max(0, Math.min(100, Number(lamp.brightness))) / 100, 2.2);
-                const coolRatio = Math.max(0, Math.min(1, (Number(lamp.cct) - 2700) / 3800));
+                const total = 100 * Math.pow(Math.max(0, Math.min(100, rawBright)) / 100, 2.2);
+                const coolRatio = Math.max(0, Math.min(1, (rawCct - 2700) / 3800));
                 const cool = total * coolRatio;
                 const warm = total - cool;
                 $("#metricPwmSplit").textContent = `${Math.round(warm)}% / ${Math.round(cool)}%`;
             }
         }
         if ($("#metricPowerEst")) {
-            const watts = lamp.power ? (lamp.brightness * 0.072).toFixed(1) : "0.0";
-            $("#metricPowerEst").textContent = `估算功耗 ~${watts} W`;
+            if (awaitingFirst || rawBright === null) {
+                $("#metricPowerEst").textContent = "估算功耗 —";
+            } else {
+                const watts = power ? (rawBright * 0.072).toFixed(1) : "0.0";
+                $("#metricPowerEst").textContent = `估算功耗 ~${watts} W`;
+            }
         }
 
         const brightSlider = $("#brightSlider");
         const cctSlider = $("#cctSlider");
         const targetSlider = $("#targetLuxSlider");
-        if (brightSlider && !isSliderProtected("brightSlider")) brightSlider.value = lamp.brightness;
-        if (cctSlider && !isSliderProtected("cctSlider")) cctSlider.value = lamp.cct;
-        if (targetSlider && !isSliderProtected("targetLuxSlider")) targetSlider.value = lamp.target_lux;
+        if (brightSlider && !isSliderProtected("brightSlider") && !awaitingFirst && rawBright !== null) {
+            brightSlider.value = rawBright;
+        }
+        if (cctSlider && !isSliderProtected("cctSlider") && !awaitingFirst && rawCct !== null) {
+            cctSlider.value = rawCct;
+        }
+        if (targetSlider && !isSliderProtected("targetLuxSlider") && !awaitingFirst && rawTargetLux !== null) {
+            targetSlider.value = rawTargetLux;
+        }
 
-        const pidActive = lamp.mode === "AUTO" || lamp.mode === "FOCUS";
+        const pidActive = !awaitingFirst && (lamp.mode === "AUTO" || lamp.mode === "FOCUS");
         if ($("#autoLuxToggle")) $("#autoLuxToggle").checked = pidActive;
         if ($("#targetLuxGroup")) $("#targetLuxGroup").classList.toggle("is-dimmed", !pidActive);
 
         const pill = $("#pidErrorPill");
         if (pill) {
-            if (!lamp.power) {
+            if (awaitingFirst) {
+                pill.textContent = "等待首帧遥测";
+                pill.style.color = "#f59e0b";
+            } else if (telState.kind === "stale") {
+                pill.textContent = "遥测已过期";
+                pill.style.color = "#f43f5e";
+            } else if (telState.kind === "sensor_fault") {
+                pill.textContent = "照度传感器失效";
+                pill.style.color = "#f43f5e";
+            } else if (!power) {
                 pill.textContent = "已关灯";
                 pill.style.color = "#94a3b8";
+            } else if (rawLux === null || rawTargetLux === null) {
+                pill.textContent = "读数未知";
+                pill.style.color = "#94a3b8";
             } else {
-                const difference = lamp.target_lux - lamp.current_lux;
+                const difference = rawTargetLux - rawLux;
                 const signed = `${difference > 0 ? "+" : ""}${difference}`;
                 if (Math.abs(difference) < 15) {
                     pill.textContent = `死区稳定 · 误差 ${signed} Lux`;
@@ -252,7 +448,7 @@
             }
         }
 
-        syncActiveScene(lamp);
+        syncActiveScene(lamp, !awaitingFirst);
         updateControlLabels();
     }
 
@@ -260,54 +456,73 @@
         return GESTURE_LABELS[gesture] || gesture || "无";
     }
 
-    function updateVision(vision) {
-        if (!vision) return;
-        $$(".seg-btn[data-interaction]").forEach((button) => {
-            button.classList.toggle("active", button.dataset.interaction === vision.interaction_mode);
-        });
-        if ($("#visionFpsBadge")) $("#visionFpsBadge").textContent = `FPS ${Number(vision.fps || 0).toFixed(1)}`;
-        if ($("#gestureStatusText")) {
-            $("#gestureStatusText").textContent = vision.detected_gesture
-                ? `识别：${formatGestureName(vision.detected_gesture)}`
-                : "等待明确手势";
-        }
-        if ($("#confidenceText")) $("#confidenceText").textContent = Number(vision.confidence || 0).toFixed(2);
-        if ($("#metricGesture")) {
-            const name = vision.last_triggered_gesture || vision.detected_gesture;
-            $("#metricGesture").textContent = name ? formatGestureName(name) : "无";
-        }
-        if ($("#metricAction")) $("#metricAction").textContent = vision.last_action || "等待交互触发";
-        setDot($("#dotGesture"), vision.detected_gesture ? "ok" : "warn");
-
+    function renderProgressHud(gesture, progress, isLocalDemo = false) {
         const hud = $("#gestureProgressHud");
-        const progress = Math.max(0, Math.min(1, Number(vision.gesture_progress || 0)));
-        const isSos = vision.detected_gesture === "fist_sos";
-        const hudVisible = Boolean(vision.detected_gesture && (progress > 0 || simulatedGestureName));
+        const clamped = Math.max(0, Math.min(1, Number(progress || 0)));
+        const isSos = gesture === "fist_sos";
+        const hudVisible = Boolean(gesture && (clamped > 0 || isLocalDemo));
         if (hud) {
             hud.classList.toggle("visible", hudVisible);
             hud.classList.toggle("sos", isSos);
         }
         const ring = $("#progressRingFill");
-        if (ring) ring.style.strokeDashoffset = String(69.115 * (1 - progress));
+        if (ring) ring.style.strokeDashoffset = String(69.115 * (1 - clamped));
         if ($("#progressGestureLabel")) {
+            const prefix = isLocalDemo ? "[本地演示] " : "";
             if (isSos) {
-                const remain = Math.max(0, 1.8 * (1 - progress)).toFixed(1);
-                $("#progressGestureLabel").textContent = progress >= 1 ? "SOS 报警已触发！" : `SOS 求救 · ${remain}s`;
+                const remain = Math.max(0, 1.8 * (1 - clamped)).toFixed(1);
+                $("#progressGestureLabel").textContent = clamped >= 1
+                    ? `${prefix}SOS 触发门槛已达`
+                    : `${prefix}SOS 求救 · ${remain}s`;
             } else {
-                $("#progressGestureLabel").textContent = vision.detected_gesture
-                    ? formatGestureName(vision.detected_gesture)
+                $("#progressGestureLabel").textContent = gesture
+                    ? `${prefix}${formatGestureName(gesture)}`
                     : "手势确认中";
             }
         }
-        if ($("#progressGesturePct")) $("#progressGesturePct").textContent = `${Math.round(progress * 100)}%`;
+        if ($("#progressGesturePct")) $("#progressGesturePct").textContent = `${Math.round(clamped * 100)}%`;
+    }
+
+    function updateVision(vision) {
+        if (!vision) return;
+        $$(".seg-btn[data-interaction]").forEach((button) => {
+            button.classList.toggle("active", button.dataset.interaction === vision.interaction_mode);
+        });
+        if ($("#visionFpsBadge")) {
+            $("#visionFpsBadge").textContent = hasFiniteNumber(vision.fps) ? `FPS ${vision.fps.toFixed(1)}` : "FPS —";
+        }
+        if ($("#gestureStatusText")) {
+            if (localDemoActive && simulatedGestureName) {
+                $("#gestureStatusText").textContent = `本地演示：${formatGestureName(simulatedGestureName)}`;
+            } else {
+                $("#gestureStatusText").textContent = vision.detected_gesture
+                    ? `识别：${formatGestureName(vision.detected_gesture)}`
+                    : "等待明确手势";
+            }
+        }
+        if ($("#confidenceText")) {
+            $("#confidenceText").textContent = hasFiniteNumber(vision.confidence) ? vision.confidence.toFixed(2) : "—";
+        }
+        if ($("#metricGesture")) {
+            const name = vision.last_triggered_gesture || vision.detected_gesture;
+            $("#metricGesture").textContent = name ? formatGestureName(name) : "无";
+        }
+        if ($("#metricAction")) $("#metricAction").textContent = vision.last_action || "等待交互触发";
+        setDot($("#dotGesture"), (vision.detected_gesture || localDemoActive) ? "ok" : "warn");
+
+        if (localDemoActive && simulatedGestureName) {
+            renderProgressHud(simulatedGestureName, localDemoProgress, true);
+        } else {
+            renderProgressHud(vision.detected_gesture, vision.gesture_progress, false);
+        }
 
         $$(".gesture-card").forEach((card) => {
             const active = card.dataset.simGesture === vision.detected_gesture || card === simulatedGestureCard;
             card.classList.toggle("active", active);
         });
 
-        if (vision.min_confidence !== undefined && window.SmartLampClientVision?.setMinConfidence) {
-            window.SmartLampClientVision.setMinConfidence(vision.min_confidence);
+        if (vision.min_confidence !== undefined) {
+            applyVisionConfidence(vision.min_confidence);
         }
 
         if (!groupProtected("mapping")) {
@@ -370,54 +585,92 @@
         }
     }
 
-    function updateLinks(links, vision, lamp) {
+    function syncOfflineSimButtons(isDemoMode) {
+        const simBtns = ["#simDarkBtn", "#simBrightBtn", "#simPresenceBtn", "#simPinchBtn", "#demoToggleBadge"];
+        simBtns.forEach((sel) => {
+            const el = $(sel);
+            if (!el) return;
+            el.disabled = !isDemoMode;
+            el.classList.toggle("is-disabled-real", !isDemoMode);
+            if (sel === "#demoToggleBadge") {
+                el.title = isDemoMode
+                    ? "离线仿真模式：点击模拟环境光扰动测试 PID 收敛"
+                    : "真机在线模式下已禁用仿真环境事件，防止干扰真实台灯";
+            }
+        });
+        const simHint = $("#offlineSimGuardHint");
+        if (simHint) {
+            simHint.textContent = isDemoMode
+                ? "当前处于离线仿真模式，可使用下方事件验证 PID 与离座逻辑（0 真机写入）。"
+                : "⚠️ 当前已连接真实硬件链路，为防止仿真事件误干扰真机，离线仿真按钮已自动锁定。";
+        }
+    }
+
+    function updateLinks(links, vision, lamp, telState) {
         if (!links || !vision || !lamp) return;
-        const connected = links.active_transport !== "demo" && !links.demo_mode;
+        const isDemo = telState.kind === "demo";
         const isCloud = links.active_transport === "cloud";
-        const f407ViaEsp = Boolean(links.esp32_connected && !links.demo_mode);
-        const f407Online = Boolean(links.serial_connected || f407ViaEsp);
-        const camOnline = Boolean(vision.camera_ready || window.__SMARTLAMP_CLIENT_CAM__);
-        setDot($("#dotMcu"), connected ? "ok" : "warn");
-        setDot($("#topoF407Dot"), f407Online ? "ok" : "warn");
+        const f407ViaEsp = Boolean(links.esp32_connected && !isDemo);
+        const f407HasTel = telState.kind === "live" || telState.kind === "sensor_fault";
+        const f407Online = Boolean((links.serial_connected || f407ViaEsp) && f407HasTel);
+        const clientCamReady = Boolean(window.SmartLampClientVision?.isReady?.());
+        const camOnline = Boolean(vision.camera_ready || clientCamReady);
+
+        setDot($("#dotMcu"), telState.dot);
+        setDot($("#topoF407Dot"), f407Online ? "ok" : (telState.kind === "stale" ? "err" : "warn"));
         setDot($("#topoEspDot"), links.esp32_connected ? "ok" : (links.esp32_url ? "err" : "warn"));
         setDot($("#topoCamDot"), camOnline ? "ok" : "warn");
         setDot($("#dotCam"), camOnline ? "ok" : "warn");
+
         if ($("#topMcuState")) {
-            $("#topMcuState").textContent = isCloud
-                ? "云端在线 · ESP32"
-                : (connected ? `已连接 · ${links.active_transport}` : "仿真模式");
+            $("#topMcuState").textContent = telState.label;
         }
         if ($("#topCamState")) {
-            $("#topCamState").textContent = window.__SMARTLAMP_CLIENT_CAM__
-                ? "本机镜头手势"
-                : (vision.camera_ready ? "摄像头已连接" : "视觉待机");
+            $("#topCamState").textContent = clientCamReady
+                ? "本机镜头就绪"
+                : (window.SmartLampClientVision?.isActive?.() ? "本机镜头异常/停帧" : (vision.camera_ready ? "摄像头已连接" : "视觉待机"));
         }
         if ($("#topoCamTxt")) {
-            $("#topoCamTxt").textContent = window.__SMARTLAMP_CLIENT_CAM__
+            $("#topoCamTxt").textContent = clientCamReady
                 ? "本机就绪"
-                : (vision.camera_ready ? "就绪" : "未连接");
+                : (window.SmartLampClientVision?.isActive?.() ? "停帧/待恢复" : (vision.camera_ready ? "就绪" : "未连接"));
         }
         if ($("#topoEspTxt")) {
             $("#topoEspTxt").textContent = isCloud
-                ? "云端直连"
+                ? "云端已连"
                 : (links.esp32_connected ? "已连接" : (links.esp32_url ? "连接失败" : "待拨号"));
         }
         if ($("#topoF407Txt")) {
-            $("#topoF407Txt").textContent = links.serial_connected
-                ? links.serial_port
-                : (f407ViaEsp ? (isCloud ? "云端透传在线" : "经 ESP32 在线") : (links.demo_mode ? "仿真中" : "未连接"));
+            if (isDemo) {
+                $("#topoF407Txt").textContent = "仿真中";
+            } else if (telState.kind === "awaiting_telemetry") {
+                $("#topoF407Txt").textContent = "等待首帧";
+            } else if (telState.kind === "stale") {
+                $("#topoF407Txt").textContent = "遥测过期";
+            } else if (telState.kind === "sensor_fault") {
+                $("#topoF407Txt").textContent = "传感器异常";
+            } else {
+                $("#topoF407Txt").textContent = links.serial_connected ? links.serial_port : (isCloud ? "遥测正常" : "经 ESP32 正常");
+            }
         }
         if ($("#modeBannerText")) {
-            $("#modeBannerText").textContent = links.demo_mode
-                ? "仿真演示"
-                : (isCloud ? "云端无线实控" : `真实链路 · ${links.active_transport}`);
+            $("#modeBannerText").textContent = isDemo ? "离线仿真 · 扰动测试" : telState.label;
         }
-        if ($("#metricAck")) $("#metricAck").textContent = links.mcu_last_ack || "暂无回执";
+        if ($("#metricAck")) {
+            $("#metricAck").textContent = links.mcu_last_ack || "暂无历史回执";
+        }
         if ($("#metricTransport")) {
-            $("#metricTransport").textContent = `通道: ${links.demo_mode ? "仿真模式" : (isCloud ? "云端 TCP 透传" : links.active_transport)}`;
+            $("#metricTransport").textContent = `通道: ${isDemo ? "仿真模式" : (isCloud ? "云端 TCP" : links.active_transport)} · ${telState.label}`;
         }
-        if ($("#dotPresence")) setDot($("#dotPresence"), lamp.presence ? "ok" : "warn");
-        if ($("#presenceText")) $("#presenceText").textContent = `入座检测: ${lamp.presence ? "有人" : "离座"}`;
+        if ($("#dotPresence")) {
+            setDot($("#dotPresence"), telState.kind === "awaiting_telemetry" ? "warn" : (lamp.presence ? "ok" : "warn"));
+        }
+        if ($("#presenceText")) {
+            $("#presenceText").textContent = telState.kind === "awaiting_telemetry"
+                ? "入座检测: —"
+                : `入座检测: ${lamp.presence ? "有人" : "离座"}`;
+        }
+        syncOfflineSimButtons(isDemo);
     }
 
     function renderLogs(logs) {
@@ -454,7 +707,8 @@
         list.scrollTop = list.scrollHeight;
     }
 
-    function drawChart(history, lamp) {
+    // 折线图：区分真实 0 与缺失值，绝不把缺失值补假 0 点（FE07）
+    function drawChart(history, lamp, telState) {
         const canvas = $("#luxChart");
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
@@ -479,9 +733,11 @@
         const bottom = 20;
         const plotWidth = Math.max(10, width - left - right);
         const plotHeight = Math.max(10, height - top - bottom);
-        const points = Array.isArray(history) ? history.slice(-60) : [];
-        const targetLux = Number((lamp && lamp.target_lux) || 500);
-        const maxLux = Math.max(800, ...points.map((point) => Number(point.lux || 0)), targetLux) * 1.08;
+        const rawPoints = Array.isArray(history) ? history.slice(-60) : [];
+        const points = telState && telState.kind === "awaiting_telemetry" ? [] : rawPoints;
+        const targetLux = hasFiniteNumber(lamp?.target_lux) ? lamp.target_lux : 500;
+        const validLuxNums = points.map((p) => p?.lux).filter(hasFiniteNumber);
+        const maxLux = Math.max(800, ...validLuxNums, targetLux) * 1.08;
 
         context.font = "9px Consolas, monospace";
         context.textBaseline = "middle";
@@ -508,22 +764,26 @@
         const yForLux = (value) => top + plotHeight * (1 - Math.max(0, Math.min(maxLux, value)) / maxLux);
         const yForPwm = (pct) => top + plotHeight * (1 - Math.max(0, Math.min(100, pct)) / 100);
 
-        // 目标 Lux 参考线（空数据或单点数据时也保持清晰）
-        const targetY = yForLux(targetLux);
-        context.save();
-        context.strokeStyle = "#10b981";
-        context.lineWidth = 1.5;
-        context.setLineDash([4, 3]);
-        context.beginPath();
-        context.moveTo(left, targetY);
-        context.lineTo(width - right, targetY);
-        context.stroke();
-        context.restore();
+        if (hasFiniteNumber(lamp?.target_lux) && (!telState || telState.kind !== "awaiting_telemetry")) {
+            const targetY = yForLux(targetLux);
+            context.save();
+            context.strokeStyle = "#10b981";
+            context.lineWidth = 1.5;
+            context.setLineDash([4, 3]);
+            context.beginPath();
+            context.moveTo(left, targetY);
+            context.lineTo(width - right, targetY);
+            context.stroke();
+            context.restore();
+        }
 
         if (points.length === 0) {
             context.textAlign = "center";
             context.fillStyle = "#64748b";
-            context.fillText("等待遥测采样...", left + plotWidth / 2, top + plotHeight / 2);
+            const msg = telState?.kind === "awaiting_telemetry"
+                ? "网关已连，等待首帧真实遥测..."
+                : "等待遥测采样...";
+            context.fillText(msg, left + plotWidth / 2, top + plotHeight / 2);
             return;
         }
 
@@ -536,29 +796,38 @@
                 context.arc(x, y, 3.5, 0, Math.PI * 2);
                 context.fill();
             };
-            drawDot(yForLux(Number(only.lux || 0)), "#f5a623");
-            drawDot(yForPwm(Number(only.brightness || 0)), "#38bdf8");
+            if (hasFiniteNumber(only?.lux)) drawDot(yForLux(only.lux), "#f5a623");
+            if (hasFiniteNumber(only?.brightness)) drawDot(yForPwm(only.brightness), "#38bdf8");
             context.textAlign = "center";
             context.fillStyle = "#64748b";
             context.fillText(only.t || "", x, height - 8);
             return;
         }
 
-        const drawLine = (values, yMapper, color) => {
+        const drawSegmentedLine = (values, yMapper, color) => {
             context.strokeStyle = color;
             context.lineWidth = 1.8;
             context.beginPath();
+            let drawing = false;
             values.forEach((value, index) => {
+                if (!hasFiniteNumber(value)) {
+                    drawing = false;
+                    return;
+                }
                 const x = left + plotWidth * index / (values.length - 1);
                 const y = yMapper(value);
-                if (index === 0) context.moveTo(x, y);
-                else context.lineTo(x, y);
+                if (!drawing) {
+                    context.moveTo(x, y);
+                    drawing = true;
+                } else {
+                    context.lineTo(x, y);
+                }
             });
             context.stroke();
         };
 
-        drawLine(points.map((point) => Number(point.lux || 0)), yForLux, "#f5a623");
-        drawLine(points.map((point) => Number(point.brightness || 0)), yForPwm, "#38bdf8");
+        drawSegmentedLine(points.map((p) => p?.lux), yForLux, "#f5a623");
+        drawSegmentedLine(points.map((p) => p?.brightness), yForPwm, "#38bdf8");
 
         context.fillStyle = "#64748b";
         context.textAlign = "left";
@@ -594,7 +863,6 @@
         if (!state || groupProtected("config")) return;
         const links = state.links || {};
         const security = state.security || {};
-        const vision = state.vision || {};
         if ($("#esp32UrlInput") && links.esp32_url !== undefined) $("#esp32UrlInput").value = links.esp32_url;
         if ($("#serialPortInput") && links.serial_port) $("#serialPortInput").value = links.serial_port;
         if ($("#cooldownInput") && security.alert_cooldown_seconds !== undefined) {
@@ -623,17 +891,65 @@
         updateControlLabels();
     }
 
-    function render(state) {
+    function render(state, options = {}) {
         if (!state) return;
+        const { expectedEpoch = null } = options;
+        if (expectedEpoch !== null && expectedEpoch !== deviceEpoch) {
+            // 丢弃切灯前在途请求的迟到响应（FE02）
+            return;
+        }
+        if (deviceSwitching && switchingTargetDeviceId && state.active_device_id !== switchingTargetDeviceId) {
+            // 切换过渡期忽略旧设备的 SSE/轮询快照（FE02）
+            return;
+        }
+        const incomingId = state.active_device_id || null;
+        if (currentDeviceId && incomingId && currentDeviceId !== incomingId && !deviceSwitching) {
+            // 外部切换了全局活动设备时，立即清理本页未提交防抖任务与滑块锁
+            cancelPendingDeviceWork();
+        }
+        currentDeviceId = incomingId;
         latestState = state;
-        updateLampVisual(state.lamp);
+        const telState = assessTelemetryState(state);
+        updateLampVisual(state.lamp, telState);
         updateVision(state.vision);
         updateSecurity(state.security, state.lamp);
-        updateLinks(state.links, state.vision, state.lamp);
+        updateLinks(state.links, state.vision, state.lamp, telState);
         renderLogs(state.logs || []);
-        drawChart(state.telemetry_history || [], state.lamp);
+        drawChart(state.telemetry_history || [], state.lamp, telState);
         syncConfigFieldsFromState(state);
         window.dispatchEvent(new CustomEvent("smartlamp:state", { detail: state }));
+    }
+
+    function cancelPendingDeviceWork() {
+        if (sceneDebounceTimer) {
+            window.clearTimeout(sceneDebounceTimer);
+            sceneDebounceTimer = null;
+        }
+        pendingScene = null;
+        clearSliderLocks();
+        stopGestureSimulation();
+        window.SmartLampClientVision?.stopManualControls?.(false);
+    }
+
+    function beginDeviceSwitch(targetDeviceId) {
+        deviceEpoch += 1;
+        deviceSwitching = true;
+        switchingTargetDeviceId = targetDeviceId;
+        cancelPendingDeviceWork();
+        setControlFeedback(`正在切换目标设备至 ${targetDeviceId}...`, "info");
+        return deviceEpoch;
+    }
+
+    function finishDeviceSwitch(epoch, nextState = null, ok = true) {
+        if (epoch !== deviceEpoch) return;
+        deviceSwitching = false;
+        switchingTargetDeviceId = null;
+        if (ok && nextState) {
+            render(nextState, { expectedEpoch: epoch });
+            setControlFeedback(`已切换目标设备：${nextState.active_device_id || ""}`, "ok");
+        } else if (!ok) {
+            setControlFeedback("切换设备失败，已保留原状态", "err");
+        }
     }
 
     function stopPollingFallback() {
@@ -643,14 +959,16 @@
         }
     }
 
-    async function pollOnce() {
-        if (pollInFlight) return;
+    async function pollOnce(epoch = syncEpoch) {
+        if (pollInFlight || epoch !== syncEpoch) return;
         pollInFlight = true;
         try {
             const result = await requestJson(stateUrl);
+            if (epoch !== syncEpoch) return;
             render(result);
             if (streamMode !== "sse") setStreamStatus("polling");
         } catch (error) {
+            if (epoch !== syncEpoch) return;
             if (streamMode !== "sse") setStreamStatus("offline");
             console.warn("[SmartLamp] polling fallback failed", error);
         } finally {
@@ -658,21 +976,51 @@
         }
     }
 
-    function startPollingFallback() {
-        if (fallbackTimer) return;
-        pollOnce();
-        fallbackTimer = window.setInterval(pollOnce, 1200);
+    function startPollingFallback(epoch = syncEpoch) {
+        if (epoch !== syncEpoch || fallbackTimer) return;
+        pollOnce(epoch);
+        fallbackTimer = window.setInterval(() => pollOnce(epoch), 1200);
     }
 
-    function scheduleStreamReconnect() {
-        if (reconnectTimer) return;
+    function scheduleStreamReconnect(epoch = syncEpoch) {
+        if (epoch !== syncEpoch || reconnectTimer) return;
         reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
-            connectStream();
+            if (epoch !== syncEpoch) return;
+            connectStream(epoch);
         }, 3000);
     }
 
+    function clearStreamWatchdog() {
+        if (streamWatchdogTimer) {
+            window.clearTimeout(streamWatchdogTimer);
+            streamWatchdogTimer = null;
+        }
+    }
+
+    function armStreamWatchdog(epoch) {
+        clearStreamWatchdog();
+        streamWatchdogTimer = window.setTimeout(() => {
+            streamWatchdogTimer = null;
+            if (epoch !== syncEpoch) return;
+            setStreamStatus("offline");
+            if (eventSource) {
+                eventSource.onopen = null;
+                eventSource.onmessage = null;
+                eventSource.onerror = null;
+                eventSource.close();
+                eventSource = null;
+            }
+            startPollingFallback(epoch);
+            scheduleStreamReconnect(epoch);
+        }, 3500);
+    }
+
+    // FE05：closeStream 统一关闭 SSE、看门狗、重连与轮询兜底定时器
     function closeStream() {
+        syncEpoch += 1;
+        clearStreamWatchdog();
+        stopPollingFallback();
         if (reconnectTimer) {
             window.clearTimeout(reconnectTimer);
             reconnectTimer = null;
@@ -684,23 +1032,54 @@
             eventSource.close();
             eventSource = null;
         }
+        setStreamStatus("stopped");
     }
 
-    function connectStream() {
+    function stopAllSync(options = {}) {
+        const { notifyServer = false, isUnloading = false } = options;
         closeStream();
+        cancelPendingDeviceWork();
+        deviceSwitching = false;
+        switchingTargetDeviceId = null;
+        window.SmartLampClientVision?.teardownAll?.({
+            sendServerReset: notifyServer,
+            isUnloading
+        });
+    }
+
+    function connectStream(epoch = syncEpoch) {
+        clearStreamWatchdog();
+        stopPollingFallback();
+        if (reconnectTimer) {
+            window.clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        if (eventSource) {
+            eventSource.onopen = null;
+            eventSource.onmessage = null;
+            eventSource.onerror = null;
+            eventSource.close();
+            eventSource = null;
+        }
+        if (epoch !== syncEpoch) return;
         if (!window.EventSource) {
-            startPollingFallback();
+            startPollingFallback(epoch);
             return;
         }
         setStreamStatus("connecting");
+        armStreamWatchdog(epoch);
         eventSource = new EventSource("/api/stream");
         eventSource.onopen = () => {
+            if (epoch !== syncEpoch) return;
             stopPollingFallback();
             setStreamStatus("sse");
+            armStreamWatchdog(epoch);
         };
         eventSource.onmessage = (event) => {
+            if (epoch !== syncEpoch) return;
             stopPollingFallback();
             setStreamStatus("sse");
+            armStreamWatchdog(epoch);
             try {
                 render(JSON.parse(event.data));
             } catch (error) {
@@ -708,9 +1087,12 @@
             }
         };
         eventSource.onerror = () => {
-            startPollingFallback();
+            if (epoch !== syncEpoch) return;
+            clearStreamWatchdog();
+            setStreamStatus("offline");
+            startPollingFallback(epoch);
             if (eventSource && eventSource.readyState === EventSource.CLOSED) {
-                scheduleStreamReconnect();
+                scheduleStreamReconnect(epoch);
             }
         };
     }
@@ -744,14 +1126,17 @@
         list.replaceChildren(fragment);
     }
 
-    async function loadSnapshots() {
+    async function loadSnapshots(epoch = syncEpoch) {
         try {
             const result = await requestJson("/api/snapshots");
+            if (epoch !== syncEpoch) return false;
             const snapshots = result.snapshots || [];
             updateSnapshots(snapshots);
             if (snapshots.length) lastLoadedSnapshotUrl = snapshots[0].url;
+            return true;
         } catch (error) {
             console.warn("[SmartLamp] snapshot list failed", error);
+            return false;
         }
     }
 
@@ -762,25 +1147,29 @@
         };
     }
 
-    async function loadConfig() {
+    // FE06：修复未定义的 vision 变量，真实应用置信度并返回明确成败状态
+    async function loadConfig(epoch = syncEpoch) {
         try {
             const result = await post("/api/config", {});
+            if (epoch !== syncEpoch) return false;
+            const minConf = result?.vision?.min_confidence;
             syncSecretPlaceholders(result.config);
-            syncConfigFieldsFromPublic(result.config, result.vision?.min_confidence);
-            if (vision.min_confidence !== undefined && window.SmartLampClientVision?.setMinConfidence) {
-            window.SmartLampClientVision.setMinConfidence(vision.min_confidence);
-        }
-
-        if (!groupProtected("mapping")) {
+            syncConfigFieldsFromPublic(result.config, minConf);
+            if (minConf !== undefined) {
+                applyVisionConfidence(minConf);
+            }
+            if (!groupProtected("mapping") && result.config?.mapping) {
                 syncMappingFields(result.config.mapping);
             }
+            return true;
         } catch (error) {
             reportError(error);
+            return false;
         }
     }
 
-    async function applySceneSelection(scene) {
-        if (!SCENES[scene]) return;
+    async function applySceneSelection(scene, expectedEpoch = deviceEpoch) {
+        if (!SCENES[scene] || expectedEpoch !== deviceEpoch || deviceSwitching) return;
         if (sceneRequestInFlight) {
             pendingScene = scene;
             return;
@@ -793,19 +1182,25 @@
             } else if (latestState?.vision?.interaction_mode === "auto") {
                 await post("/api/vision/config", { interaction_mode: "manual" });
             }
+            if (expectedEpoch !== deviceEpoch) return;
             const result = await post("/api/lamp", SCENES[scene]);
-            render(result.state);
-            toast("灯光场景已切换");
+            if (expectedEpoch !== deviceEpoch) return;
+            render(result.state, { expectedEpoch });
+            const fb = describeCommandFeedback(result, "场景切换");
+            setControlFeedback(fb.text, fb.level);
+            toast(fb.text);
         } catch (error) {
-            reportError(error);
-            if (latestState) syncActiveScene(latestState.lamp);
+            if (expectedEpoch === deviceEpoch) {
+                reportError(error);
+                if (latestState) syncActiveScene(latestState.lamp, assessTelemetryState(latestState).kind !== "awaiting_telemetry");
+            }
         } finally {
             sceneRequestInFlight = false;
             $$(".scene-btn").forEach((item) => { item.disabled = false; });
-            if (pendingScene && pendingScene !== scene) {
+            if (expectedEpoch === deviceEpoch && !deviceSwitching && pendingScene && pendingScene !== scene) {
                 const nextScene = pendingScene;
                 pendingScene = null;
-                applySceneSelection(nextScene);
+                applySceneSelection(nextScene, expectedEpoch);
             } else {
                 pendingScene = null;
             }
@@ -832,6 +1227,14 @@
         });
     }
 
+    function guardWritable() {
+        if (deviceSwitching) {
+            toast("正在切换目标设备，请稍候再操作");
+            return false;
+        }
+        return true;
+    }
+
     function bindControls() {
         $$("[data-dirty-group]").forEach((field) => {
             const group = field.dataset.dirtyGroup;
@@ -846,92 +1249,140 @@
         $("#minConfSlider")?.addEventListener("input", updateControlLabels);
 
         $("#brightSlider")?.addEventListener("change", async () => {
+            if (!guardWritable()) return;
+            const epoch = deviceEpoch;
             sliderLockUntil.brightSlider = Date.now() + 1400;
             try {
                 if (latestState?.vision?.interaction_mode === "auto") {
                     await post("/api/vision/config", { interaction_mode: "manual" });
                 }
+                if (epoch !== deviceEpoch) return;
                 const result = await post("/api/lamp", { brightness: Number($("#brightSlider").value) });
+                if (epoch !== deviceEpoch) return;
                 sliderLockUntil.brightSlider = Date.now() + 200;
-                render(result.state);
+                render(result.state, { expectedEpoch: epoch });
+                const fb = describeCommandFeedback(result, "亮度调节");
+                setControlFeedback(fb.text, fb.level);
             } catch (error) {
                 sliderLockUntil.brightSlider = 0;
-                reportError(error);
+                if (epoch === deviceEpoch) reportError(error);
             }
         });
 
         $("#cctSlider")?.addEventListener("change", async () => {
+            if (!guardWritable()) return;
+            const epoch = deviceEpoch;
             sliderLockUntil.cctSlider = Date.now() + 1400;
             try {
                 const result = await post("/api/lamp", { cct: Number($("#cctSlider").value) });
+                if (epoch !== deviceEpoch) return;
                 sliderLockUntil.cctSlider = Date.now() + 200;
-                render(result.state);
+                render(result.state, { expectedEpoch: epoch });
+                const fb = describeCommandFeedback(result, "色温调节");
+                setControlFeedback(fb.text, fb.level);
             } catch (error) {
                 sliderLockUntil.cctSlider = 0;
-                reportError(error);
+                if (epoch === deviceEpoch) reportError(error);
             }
         });
 
         $("#targetLuxSlider")?.addEventListener("change", async () => {
+            if (!guardWritable()) return;
+            const epoch = deviceEpoch;
             sliderLockUntil.targetLuxSlider = Date.now() + 1400;
             try {
                 const result = await post("/api/lamp", { target_lux: Number($("#targetLuxSlider").value) });
+                if (epoch !== deviceEpoch) return;
                 sliderLockUntil.targetLuxSlider = Date.now() + 200;
-                render(result.state);
+                render(result.state, { expectedEpoch: epoch });
+                const fb = describeCommandFeedback(result, "目标照度设定");
+                setControlFeedback(fb.text, fb.level);
             } catch (error) {
                 sliderLockUntil.targetLuxSlider = 0;
-                reportError(error);
+                if (epoch === deviceEpoch) reportError(error);
             }
         });
 
         $("#autoLuxToggle")?.addEventListener("change", async () => {
+            if (!guardWritable()) return;
+            const epoch = deviceEpoch;
             const checked = $("#autoLuxToggle").checked;
             try {
+                let result = null;
                 if (checked) {
-                    await post("/api/vision/config", { interaction_mode: "auto" });
+                    result = await post("/api/vision/config", { interaction_mode: "auto" });
                 } else if (latestState?.vision?.interaction_mode === "auto") {
-                    await post("/api/vision/config", { interaction_mode: "manual" });
+                    result = await post("/api/vision/config", { interaction_mode: "manual" });
                 } else {
-                    await post("/api/lamp", { mode: "MANUAL" });
+                    result = await post("/api/lamp", { mode: "MANUAL" });
                 }
-                render(await requestJson(stateUrl));
+                if (epoch !== deviceEpoch) return;
+                const fresh = await requestJson(stateUrl);
+                if (epoch !== deviceEpoch) return;
+                render(fresh, { expectedEpoch: epoch });
+                const fb = describeCommandFeedback(result, checked ? "开启恒照度" : "切换手动模式");
+                setControlFeedback(fb.text, fb.level);
             } catch (error) {
-                reportError(error);
+                if (epoch === deviceEpoch) reportError(error);
             }
         });
 
-        $("#powerToggleBtn")?.addEventListener("click", () => {
-            if (!latestState) return;
-            post("/api/lamp", { power: !latestState.lamp.power }).then((result) => render(result.state)).catch(reportError);
+        $("#powerToggleBtn")?.addEventListener("click", async () => {
+            if (!guardWritable() || !latestState) return;
+            const epoch = deviceEpoch;
+            const nextPower = !latestState.lamp.power;
+            try {
+                const result = await post("/api/lamp", { power: nextPower });
+                if (epoch !== deviceEpoch) return;
+                render(result.state, { expectedEpoch: epoch });
+                const fb = describeCommandFeedback(result, nextPower ? "开灯" : "关灯");
+                setControlFeedback(fb.text, fb.level);
+                toast(fb.text);
+            } catch (error) {
+                if (epoch === deviceEpoch) reportError(error);
+            }
         });
 
-        $("#shutdownBtn")?.addEventListener("click", () => {
-            post("/api/lamp", { power: false }).then((result) => {
-                render(result.state);
-                toast("台灯已关灯，控制台服务保持运行");
-            }).catch(reportError);
+        $("#shutdownBtn")?.addEventListener("click", async () => {
+            if (!guardWritable()) return;
+            const epoch = deviceEpoch;
+            try {
+                const result = await post("/api/lamp", { power: false });
+                if (epoch !== deviceEpoch) return;
+                render(result.state, { expectedEpoch: epoch });
+                const fb = describeCommandFeedback(result, "关灯");
+                setControlFeedback(fb.text, fb.level);
+                toast(`${fb.text}（控制台服务保持运行）`);
+            } catch (error) {
+                if (epoch === deviceEpoch) reportError(error);
+            }
         });
 
         $$(".seg-btn[data-interaction]").forEach((button) => {
             button.addEventListener("click", async () => {
+                if (!guardWritable()) return;
+                const epoch = deviceEpoch;
                 const mode = button.dataset.interaction;
                 try {
                     await post("/api/vision/config", { interaction_mode: mode });
+                    if (epoch !== deviceEpoch) return;
                     $$(".seg-btn[data-interaction]").forEach((item) => item.classList.toggle("active", item === button));
-                    render(await requestJson(stateUrl));
+                    render(await requestJson(stateUrl), { expectedEpoch: epoch });
                     toast(`交互模式：${mode}`);
                 } catch (error) {
-                    reportError(error);
+                    if (epoch === deviceEpoch) reportError(error);
                 }
             });
         });
 
         $$(".scene-btn[data-scene]").forEach((button) => {
             button.addEventListener("click", () => {
+                if (!guardWritable()) return;
                 const scene = button.dataset.scene;
+                const epoch = deviceEpoch;
                 $$(".scene-btn").forEach((item) => item.classList.toggle("active", item === button));
                 window.clearTimeout(sceneDebounceTimer);
-                sceneDebounceTimer = window.setTimeout(() => applySceneSelection(scene), 180);
+                sceneDebounceTimer = window.setTimeout(() => applySceneSelection(scene, epoch), 180);
             });
         });
 
@@ -976,9 +1427,13 @@
                 if ($("#pushplusTokenInput")) $("#pushplusTokenInput").value = "";
                 if ($("#serverchanKeyInput")) $("#serverchanKeyInput").value = "";
                 clearDirty("config", version);
+                const minConf = result?.vision?.min_confidence;
                 syncSecretPlaceholders(result.config);
-                syncConfigFieldsFromPublic(result.config, result.vision?.min_confidence);
-                toast("配置已安全持久化");
+                syncConfigFieldsFromPublic(result.config, minConf);
+                if (minConf !== undefined) {
+                    applyVisionConfidence(minConf);
+                }
+                toast("配置已安全持久化并应用");
             } catch (error) {
                 reportError(error);
             }
@@ -988,8 +1443,10 @@
             clearDirty("config");
             if ($("#pushplusTokenInput")) $("#pushplusTokenInput").value = "";
             if ($("#serverchanKeyInput")) $("#serverchanKeyInput").value = "";
-            await loadConfig();
-            toast("已放弃未保存配置修改");
+            const ok = await loadConfig();
+            if (ok) {
+                toast("已放弃未保存配置修改并重新加载真实配置");
+            }
         });
 
         $$(".tab-btn[data-tab]").forEach((button) => {
@@ -998,7 +1455,9 @@
                 $$(".tab-btn").forEach((item) => item.classList.toggle("active", item === button));
                 $$(".tab-pane").forEach((pane) => pane.classList.toggle("active", pane.id === paneId));
                 if (button.dataset.tab === "extension") loadSnapshots();
-                drawChart(latestState?.telemetry_history || [], latestState?.lamp || {});
+                if (latestState) {
+                    drawChart(latestState.telemetry_history || [], latestState.lamp || {}, assessTelemetryState(latestState));
+                }
             });
         });
 
@@ -1010,7 +1469,7 @@
         $("#snapshotBtn")?.addEventListener("click", async () => {
             try {
                 const payload = {};
-                if (window.SmartLampClientVision && window.SmartLampClientVision.isActive()) {
+                if (window.SmartLampClientVision?.isReady?.()) {
                     const b64 = window.SmartLampClientVision.captureSnapshotBase64();
                     if (b64) payload.image_base64 = b64;
                 }
@@ -1022,21 +1481,26 @@
             }
         });
 
+        // 离线仿真环境光/在席按钮：仅在 demo_mode=true 时允许发送（FE04）
         $("#demoToggleBadge")?.addEventListener("click", async () => {
+            if (!latestState?.links?.demo_mode) {
+                toast("当前已连接真实硬件，已禁用离线仿真扰动，防干扰真机");
+                return;
+            }
             demoDark = !demoDark;
-            await simulateEvent(demoDark ? "dark" : "bright", demoDark ? "已模拟环境变暗" : "已模拟环境变亮");
+            await simulateEvent(demoDark ? "dark" : "bright", demoDark ? "离线仿真：环境变暗" : "离线仿真：环境变亮");
         });
 
         $("#simDarkBtn")?.addEventListener("click", () => {
             demoDark = true;
-            simulateEvent("dark", "环境光已调暗");
+            simulateEvent("dark", "离线仿真：环境光已调暗");
         });
         $("#simBrightBtn")?.addEventListener("click", () => {
             demoDark = false;
-            simulateEvent("bright", "环境光已调亮");
+            simulateEvent("bright", "离线仿真：环境光已调亮");
         });
-        $("#simPresenceBtn")?.addEventListener("click", () => simulateEvent("toggle_presence", "已切换人体存在状态"));
-        $("#simPinchBtn")?.addEventListener("click", () => simulateEvent("pinch_demo", "已演示捏合调光"));
+        $("#simPresenceBtn")?.addEventListener("click", () => simulateEvent("toggle_presence", "离线仿真：已切换人体存在状态"));
+        $("#simPinchBtn")?.addEventListener("click", () => simulateEvent("pinch_demo", "离线仿真：已演示捏合调光"));
         $("#armBtn")?.addEventListener("click", () => setSecurity(true));
         $("#disarmBtn")?.addEventListener("click", () => setSecurity(false));
         $("#triggerAlarmBtn")?.addEventListener("click", () => setAlarm(true));
@@ -1045,130 +1509,145 @@
         $("#testNotifyBtn")?.addEventListener("click", async () => {
             try {
                 const result = await post("/api/notification/test", {});
-                toast(result.notification.message || result.notification.mode);
+                toast(result.notification?.message || result.notification?.mode || "通知测试已提交");
                 render(await requestJson(stateUrl));
             } catch (error) {
                 reportError(error);
             }
         });
 
+        // FE04：手势图例卡片改为纯本地前端演示，零网络请求、零硬件写入、零报警推送
         $("#gestureGrid")?.addEventListener("click", (event) => {
             const card = event.target.closest("[data-sim-gesture]");
             if (!card) return;
             if (simulatedGestureCard === card && simulatedGestureTimer) {
-                stopGestureSimulation(true);
-                toast("已松手取消手势，进度归零");
+                stopGestureSimulation();
+                toast("已松手取消本地手势演示，进度归零（零真机写入）");
                 return;
             }
-            simulateGesture(card);
+            simulateGestureLocal(card);
         });
     }
 
     async function simulateEvent(event, message) {
+        if (!latestState?.links?.demo_mode) {
+            toast("真机在线模式下禁止发送离线仿真事件");
+            return;
+        }
+        const epoch = deviceEpoch;
         try {
             const result = await post("/api/sim/event", { event });
-            if (result.state) render(result.state);
+            if (epoch !== deviceEpoch) return;
+            if (result.state) render(result.state, { expectedEpoch: epoch });
             toast(message);
         } catch (error) {
-            reportError(error);
+            if (epoch === deviceEpoch) reportError(error);
         }
     }
 
     async function setSecurity(armed) {
+        if (!guardWritable()) return;
+        const epoch = deviceEpoch;
         try {
             const result = await post("/api/security", { armed });
-            if (result.state) render(result.state);
-            toast(armed ? "安防已布防" : "安防已撤防");
+            if (epoch !== deviceEpoch) return;
+            if (result.state) render(result.state, { expectedEpoch: epoch });
+            const fb = describeCommandFeedback(result, armed ? "开启布防" : "撤防");
+            setControlFeedback(fb.text, fb.level);
+            toast(fb.text);
         } catch (error) {
-            reportError(error);
+            if (epoch === deviceEpoch) reportError(error);
         }
     }
 
     async function setAlarm(active) {
+        if (!guardWritable()) return;
+        const epoch = deviceEpoch;
         try {
-            const result = await post("/api/alarm", { active, reason: "Web 控制台手动测试报警" });
-            if (result.state) render(result.state);
-            toast(result.cooldown ? "报警冷却中，未重复推送" : (active ? "报警已触发" : "报警已解除"));
+            const result = await post("/api/alarm", { active, reason: "Web 控制台手动报警" });
+            if (epoch !== deviceEpoch) return;
+            if (result.state) render(result.state, { expectedEpoch: epoch });
+            if (result.cooldown) {
+                setControlFeedback("报警冷却中，未重复推送", "warn");
+                toast("报警冷却中，未重复推送");
+            } else {
+                const fb = describeCommandFeedback(result, active ? "报警触发" : "报警解除");
+                setControlFeedback(fb.text, fb.level);
+                toast(fb.text);
+            }
         } catch (error) {
-            reportError(error);
+            if (epoch === deviceEpoch) reportError(error);
         }
     }
 
-    function stopGestureSimulation(sendRelease = false) {
+    function stopGestureSimulation() {
         if (simulatedGestureTimer) window.clearTimeout(simulatedGestureTimer);
         simulatedGestureTimer = null;
-        const previousGesture = simulatedGestureName;
         if (simulatedGestureCard) simulatedGestureCard.classList.remove("active");
         simulatedGestureCard = null;
         simulatedGestureName = null;
-        if (sendRelease && previousGesture) {
-            post("/api/sim/event", { event: "gesture", gesture: previousGesture, active: false })
-                .then((result) => {
-                    if (result.state) render(result.state);
-                })
-                .catch(reportError);
+        localDemoProgress = 0;
+        localDemoActive = false;
+        if (latestState?.vision) {
+            renderProgressHud(latestState.vision.detected_gesture, latestState.vision.gesture_progress, false);
+            if ($("#gestureStatusText")) {
+                $("#gestureStatusText").textContent = latestState.vision.detected_gesture
+                    ? `识别：${formatGestureName(latestState.vision.detected_gesture)}`
+                    : "等待明确手势";
+            }
+        } else {
+            renderProgressHud(null, 0, false);
         }
     }
 
-    function simulateGesture(card) {
-        stopGestureSimulation(Boolean(simulatedGestureName));
+    function simulateGestureLocal(card) {
+        stopGestureSimulation();
         const gesture = card.dataset.simGesture;
         const startedAt = performance.now();
-        const duration = gesture === "fist_sos" ? 1900 : gesture === "thumb_up" ? 650 : gesture === "pinch_dim" ? 2200 : 600;
-        let confirmedGesture = null;
-        let ignoredByMode = false;
+        const duration = gesture === "fist_sos" ? 1800 : gesture === "thumb_up" ? 500 : gesture === "pinch_dim" ? 1600 : 450;
         simulatedGestureCard = card;
         simulatedGestureName = gesture;
+        localDemoActive = true;
+        localDemoProgress = 0;
         card.classList.add("active");
-        const tick = async () => {
-            if (simulatedGestureName !== gesture) return;
+        if ($("#gestureStatusText")) {
+            $("#gestureStatusText").textContent = `本地演示：${formatGestureName(gesture)}`;
+        }
+        renderProgressHud(gesture, 0.05, true);
+
+        const tick = () => {
+            if (!localDemoActive || simulatedGestureName !== gesture) return;
             const elapsed = performance.now() - startedAt;
-            const reachedEnd = elapsed >= duration;
-            const needsFinalHold = reachedEnd && gesture !== "pinch_dim" && !confirmedGesture;
-            const active = !reachedEnd || needsFinalHold;
-            const brightness = gesture === "pinch_dim"
-                ? 5 + Math.round(95 * (0.5 + 0.5 * Math.sin(elapsed / 360)))
-                : undefined;
-            try {
-                const payload = { event: "gesture", gesture, active };
-                if (brightness !== undefined) payload.brightness = brightness;
-                const result = await post("/api/sim/event", payload);
-                if (simulatedGestureName !== gesture) return;
-                if (result.triggered) confirmedGesture = result.triggered;
-                if (result.ignored_by_mode) ignoredByMode = true;
-                if (result.state) render(result.state);
-                if (!reachedEnd) {
-                    simulatedGestureTimer = window.setTimeout(tick, 100);
-                } else {
-                    if (needsFinalHold) {
-                        const released = await post("/api/sim/event", { event: "gesture", gesture, active: false });
-                        if (simulatedGestureName !== gesture) return;
-                        if (released.state) render(released.state);
-                    }
-                    stopGestureSimulation(false);
-                    if (ignoredByMode) {
-                        toast("当前非视觉手势模式，请切回「视觉手势」后再执行");
-                    } else {
-                        toast(confirmedGesture ? `防误触手势已确认：${formatGestureName(confirmedGesture)}` : "手势演示结束");
-                    }
-                }
-            } catch (error) {
-                stopGestureSimulation(false);
-                reportError(error);
+            const progress = Math.min(1, elapsed / duration);
+            localDemoProgress = progress;
+            renderProgressHud(gesture, progress, true);
+            if (elapsed < duration) {
+                simulatedGestureTimer = window.setTimeout(tick, 60);
+            } else {
+                const label = formatGestureName(gesture);
+                stopGestureSimulation();
+                toast(`纯本地演示完成：${label}（未向真机发送指令，未发真实报警）`);
             }
         };
         tick();
     }
 
     async function startLiveSync() {
+        closeStream();
+        const epoch = syncEpoch;
         try {
-            render(await requestJson(stateUrl));
+            const state = await requestJson(stateUrl);
+            if (epoch !== syncEpoch) return;
+            render(state);
         } catch (error) {
-            if (String(error.message || "").includes("authentication required")) return;
+            if (epoch !== syncEpoch) return;
+            if (error?.status === 401 || String(error?.message || "").includes("authentication required")) return;
             reportError(error);
         }
-        await Promise.all([loadConfig(), loadSnapshots()]);
-        connectStream();
+        if (epoch !== syncEpoch) return;
+        await Promise.all([loadConfig(epoch), loadSnapshots(epoch)]);
+        if (epoch !== syncEpoch) return;
+        connectStream(epoch);
     }
 
     async function initialize() {
@@ -1185,7 +1664,30 @@
                 lastCameraReady = false;
             });
         }
-        window.addEventListener("pagehide", closeStream);
+        window.addEventListener("offline", () => {
+            if (streamMode !== "stopped") {
+                clearStreamWatchdog();
+                stopPollingFallback();
+                if (eventSource) {
+                    eventSource.onopen = null;
+                    eventSource.onmessage = null;
+                    eventSource.onerror = null;
+                    eventSource.close();
+                    eventSource = null;
+                }
+                setStreamStatus("offline");
+            }
+        });
+        window.addEventListener("online", () => {
+            if (streamMode !== "stopped") {
+                connectStream(syncEpoch);
+            }
+        });
+        window.addEventListener("blur", () => stopGestureSimulation());
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) stopGestureSimulation();
+        });
+        window.addEventListener("pagehide", () => stopAllSync({ notifyServer: true, isUnloading: true }));
         window.SmartLampUI = {
             render,
             requestJson,
@@ -1193,11 +1695,19 @@
             toast,
             startLiveSync,
             closeStream,
+            stopAllSync,
+            beginDeviceSwitch,
+            finishDeviceSwitch,
+            assessTelemetryState,
             redrawChart: () => {
-                if (latestState) drawChart(latestState.telemetry_history || [], latestState.lamp);
+                if (latestState) {
+                    drawChart(latestState.telemetry_history || [], latestState.lamp, assessTelemetryState(latestState));
+                }
             },
             getLatestState: () => latestState,
-            loadSnapshots
+            getLastControlFeedback: () => lastControlFeedback,
+            loadSnapshots,
+            loadConfig
         };
         try {
             const auth = await requestJson("/api/auth/status");
@@ -1212,11 +1722,15 @@
         await startLiveSync();
         if (window.ResizeObserver && $("#luxChart")) {
             new ResizeObserver(() => {
-                if (latestState) drawChart(latestState.telemetry_history || [], latestState.lamp);
+                if (latestState) {
+                    drawChart(latestState.telemetry_history || [], latestState.lamp, assessTelemetryState(latestState));
+                }
             }).observe($("#luxChart"));
         } else {
             window.addEventListener("resize", () => {
-                if (latestState) drawChart(latestState.telemetry_history || [], latestState.lamp);
+                if (latestState) {
+                    drawChart(latestState.telemetry_history || [], latestState.lamp, assessTelemetryState(latestState));
+                }
             });
         }
     }

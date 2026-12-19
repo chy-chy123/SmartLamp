@@ -26,8 +26,8 @@
     <div class="top-actions">
       <a class="btn primary" href="/?view=hub" style="text-decoration:none" title="返回 SmartLamp G HUB 设备中心">← 设备中心</a>
       <a class="btn" href="/?view=control" style="text-decoration:none" title="进入台灯控制终端">控制终端</a>
-      <button class="btn cyan active" id="btnCadRealShell" title="切换 1:1 真实 OpenSCAD 实体 STL 外壳 / 虚拟透视壳">实体 CAD 外壳</button>
-      <button class="btn green active" id="btnCloudSync" title="与云端台灯实时双向同步开关、亮度与色温">☁ 联动云端状态</button>
+      <button class="btn cyan" id="btnCadRealShell" title="需三件必需 STL 齐全且尺寸匹配 SCAD 规范才启用实体装配">虚拟透视外壳</button>
+      <button class="btn green active" id="btnCloudSync" title="切换云端目标联动或本地独立模拟">☁ 云端待确认</button>
       <button class="btn" id="btnViewOverview" title="全局全景视角">全局</button>
       <button class="btn" id="btnViewBase" title="俯视透明底座内部全部板卡">底座内景</button>
       <button class="btn" id="btnViewWiring" title="垂直俯视全系统 48 根接线">接线俯视</button>
@@ -86,8 +86,18 @@
 
       <section class="card">
         <div class="card-head">
-          <span class="card-title">真机通电与闭环模拟</span>
+          <span class="card-title" id="simPanelTitle">真机联动 / 本地独立模拟</span>
           <button class="btn green active" id="btnPower" style="padding:3px 9px;font-size:11px;">● 已通电点亮</button>
+        </div>
+
+        <div id="cloudBridgeStatusBox" class="bridge-status-box" data-state="local_sim">
+          <div id="cloudBridgeStatusText" class="bridge-status-text">模式：本地独立模拟（0 硬件写入）</div>
+          <div id="cloudBridgeActions" class="bridge-status-actions hidden">
+            <button class="btn primary" id="btnConfirmTarget" type="button" style="padding:3px 8px;font-size:11px">确认联动该设备</button>
+            <button class="btn" id="btnRetrySelect" type="button" style="padding:3px 8px;font-size:11px">重试选择</button>
+            <button class="btn" id="btnSwitchLocalSim" type="button" style="padding:3px 8px;font-size:11px">切回本地模拟</button>
+          </div>
+          <div id="cadAssemblyStatusText" class="cad-status-text">实体 CAD 检测中...</div>
         </div>
 
         <div class="slider-row">
