@@ -114,13 +114,16 @@
     }
 
     function handleDeviceMismatch409(body) {
+        deviceEpoch += 1;
         cancelPendingDeviceWork();
+        closeStream();
         setControlFeedback("设备选择已变化（409），已刷新当前目标状态", "warn");
         toast("设备选择已变化（409），已取消本次控制并刷新当前目标");
         if (body?.state) {
             render(body.state);
+            connectStream(syncEpoch);
         } else {
-            requestJson(stateUrl).then((fresh) => render(fresh)).catch(() => {});
+            startLiveSync();
         }
     }
 
@@ -243,6 +246,7 @@
         const links = state?.links || {};
         const lamp = state?.lamp || {};
         const quality = state && typeof state.quality === "object" && state.quality ? state.quality : null;
+        const hasTelTime = links.mcu_last_telemetry_at !== null && links.mcu_last_telemetry_at !== undefined;
         const allLampFieldsNull =
             lamp.power === null &&
             lamp.brightness === null &&
@@ -270,7 +274,7 @@
                 };
             }
             if (quality.fresh === false) {
-                if (allLampFieldsNull || quality.mcu_ack === false) {
+                if (!hasTelTime) {
                     return {
                         kind: "awaiting_telemetry",
                         label: "网关在线 · 等待首帧",
@@ -284,7 +288,7 @@
                     label: "真机在线 · 遥测过期",
                     dot: "err",
                     telemetryTrusted: false,
-                    sensorValid: quality.lux_valid !== false
+                    sensorValid: false
                 };
             }
             if (quality.lux_valid === false) {
@@ -324,7 +328,6 @@
                 sensorValid: true
             };
         }
-        const hasTelTime = links.mcu_last_telemetry_at !== null && links.mcu_last_telemetry_at !== undefined;
         if (allLampFieldsNull || !hasTelTime || links.telemetry_valid === false || lamp.telemetry_ready === false) {
             return {
                 kind: "awaiting_telemetry",
@@ -478,7 +481,13 @@
             button.classList.toggle("on", power);
             const label = $("#powerToggleLabel");
             if (label) {
-                label.textContent = awaitingFirst ? "等待首帧状态" : (power ? "光源已开启" : "光源已关闭");
+                label.textContent = telState.kind === "offline"
+                    ? "设备离线"
+                    : (awaitingFirst
+                        ? "等待首帧状态"
+                        : (!powerKnown
+                            ? (telState.kind === "stale" ? "遥测已过期" : "状态未知")
+                            : (power ? "光源已开启" : "光源已关闭")));
             }
         }
 
@@ -492,7 +501,9 @@
             }
         }
         if ($("#lampModeChip")) {
-            $("#lampModeChip").textContent = telState.kind === "offline" ? "离线" : (awaitingFirst ? "待首帧" : (lamp.mode || "—"));
+            $("#lampModeChip").textContent = telState.kind === "offline"
+                ? "离线"
+                : (awaitingFirst ? "待首帧" : (telState.kind === "stale" ? "已过期" : (lamp.mode || "—")));
         }
         if ($("#metricLux")) {
             if (awaitingFirst || !telState.sensorValid || rawLux === null) {
@@ -796,13 +807,18 @@
             $("#metricAck").textContent = links.mcu_last_ack || "暂无历史回执";
         }
         if ($("#metricTransport")) {
-            $("#metricTransport").textContent = `通道: ${isDemo ? "仿真模式" : (isCloud ? "云端 TCP" : links.active_transport)} · ${telState.label}`;
+            $("#metricTransport").textContent = `通道: ${isDemo ? "仿真模式" : (isCloud ? "云端 TCP" : (links.active_transport || "未连接"))} · ${telState.label}`;
         }
+        const presenceKnown =
+            telState.kind !== "awaiting_telemetry" &&
+            telState.kind !== "offline" &&
+            telState.kind !== "stale" &&
+            typeof lamp?.presence === "boolean";
         if ($("#dotPresence")) {
-            setDot($("#dotPresence"), telState.kind === "awaiting_telemetry" ? "warn" : (lamp.presence ? "ok" : "warn"));
+            setDot($("#dotPresence"), !presenceKnown ? "warn" : (lamp.presence ? "ok" : "warn"));
         }
         if ($("#presenceText")) {
-            $("#presenceText").textContent = telState.kind === "awaiting_telemetry"
+            $("#presenceText").textContent = !presenceKnown
                 ? "入座检测: —"
                 : `入座检测: ${lamp.presence ? "有人" : "离座"}`;
         }
@@ -1074,6 +1090,7 @@
         deviceEpoch += 1;
         deviceSwitching = true;
         switchingTargetDeviceId = targetDeviceId;
+        closeStream();
         cancelPendingDeviceWork();
         setControlFeedback(`正在切换目标设备至 ${targetDeviceId}...`, "info");
         return deviceEpoch;
@@ -1086,8 +1103,17 @@
         if (ok && nextState) {
             render(nextState, { expectedEpoch: epoch });
             setControlFeedback(`已切换目标设备：${nextState.active_device_id || ""}`, "ok");
-        } else if (!ok) {
+            if (!("quality" in nextState)) {
+                requestJson(stateUrl).then((fresh) => {
+                    if (epoch === deviceEpoch) render(fresh, { expectedEpoch: epoch });
+                }).catch(() => {});
+            }
+            connectStream(syncEpoch);
+        } else if (ok) {
+            startLiveSync();
+        } else {
             setControlFeedback("切换设备失败，已保留原状态", "err");
+            connectStream(syncEpoch);
         }
     }
 
@@ -1210,7 +1236,10 @@
         }
         setStreamStatus("connecting");
         armStreamWatchdog(epoch);
-        eventSource = new EventSource(streamUrl);
+        const sseTargetUrl = currentDeviceId
+            ? `${streamUrl}&device_id=${encodeURIComponent(currentDeviceId)}`
+            : streamUrl;
+        eventSource = new EventSource(sseTargetUrl);
         eventSource.onopen = () => {
             if (epoch !== syncEpoch) return;
             stopPollingFallback();

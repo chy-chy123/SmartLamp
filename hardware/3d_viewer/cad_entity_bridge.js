@@ -437,6 +437,7 @@
 
     // C4 + F1 契约：优先读取 state.quality，保留旧后端 mcu_last_telemetry_at 兜底
     const quality = data && typeof data.quality === "object" && data.quality ? data.quality : null;
+    const hasTelTime = links.mcu_last_telemetry_at !== null && links.mcu_last_telemetry_at !== undefined;
     const allLampFieldsNull =
       lamp.power === null &&
       lamp.brightness === null &&
@@ -463,10 +464,10 @@
         sensorValid = false;
         statusText = "设备离线";
       } else if (quality.fresh === false) {
-        telemetryReady = !allLampFieldsNull;
-        telemetryStale = telemetryReady;
-        sensorValid = quality.lux_valid !== false;
-        statusText = allLampFieldsNull ? "网关在线 · 等待首帧" : "遥测已过期";
+        telemetryReady = false;
+        telemetryStale = hasTelTime;
+        sensorValid = false;
+        statusText = hasTelTime ? "遥测已过期" : "网关在线 · 等待首帧";
       } else if (quality.lux_valid === false) {
         telemetryReady = !allLampFieldsNull;
         telemetryStale = false;
