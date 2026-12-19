@@ -99,6 +99,10 @@ class PidSimulatorTests(unittest.TestCase):
         sim.step()
         self.assertEqual(sim.brightness, 18)
         sim.set_lamp(mode="NIGHT", brightness=24, cct=3000, target_lux=300)
+        # BRIGHT is applied before MODE. Only a subsequent BRIGHT can override NIGHT.
+        self.assertEqual((sim.brightness, sim.cct, sim.target_lux, sim.mode), (18, 3000, 300, "NIGHT"))
+        sim.set_lamp(brightness=24)
+        self.assertEqual(sim.mode, "MANUAL")
         self.assertEqual((sim.brightness, sim.cct, sim.target_lux), (24, 3000, 300))
         sim.set_lamp(mode="MANUAL")
         self.assertEqual((sim.brightness, sim.cct, sim.target_lux), (24, 3000, 300))

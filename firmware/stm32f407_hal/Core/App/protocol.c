@@ -90,9 +90,11 @@ void protocol_feed(ProtocolRx *rx,LampState *s,const uint8_t *data,size_t n,Prot
     }
 }
 int protocol_telemetry(const LampState *s,char *buf,size_t cap) {
-    return snprintf(buf,cap,"TEL:power=%u,bright=%u,cct=%u,lux=%u,target_lux=%u,mode=%s,presence=%u,alarm=%u,armed=%u\n",
-        (unsigned)s->power,(unsigned)s->bright,(unsigned)s->cct,(unsigned)s->lux,(unsigned)s->target_lux,
-        protocol_mode_name(s->mode),(unsigned)s->presence,(unsigned)s->alarm,(unsigned)s->armed);
+    return snprintf(buf,cap,"%s:power=%u,bright=%u,cct=%u,lux=%u,target_lux=%u,mode=%s,presence=%u,alarm=%u,armed=%u%s\n",
+        s->lux_invalid ? "TEL2" : "TEL",
+        (unsigned)s->power,(unsigned)s->bright,(unsigned)s->cct,s->lux_invalid ? 0u : (unsigned)s->lux,(unsigned)s->target_lux,
+        protocol_mode_name(s->mode),(unsigned)s->presence,(unsigned)s->alarm,(unsigned)s->armed,
+        s->lux_invalid ? ",lux_valid=0" : "");
 }
 
 void presence_on_manual_power(PresenceCtrl *c) {

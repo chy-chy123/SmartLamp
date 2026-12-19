@@ -5,6 +5,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
 from pathlib import Path
 import sys
 
@@ -14,9 +15,10 @@ if str(BASE_DIR) not in sys.path:
 
 import cv2
 import numpy as np
-from flask import Flask
+from flask import Flask, session
 
 from backend.api import register_routes
+from backend.alarm_photos import AlarmPhotos
 from backend.cloud_gateway import CloudDeviceGateway
 from backend.device_registry import DeviceRegistry
 from backend.config_store import ConfigStore
@@ -50,14 +52,12 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
             raise ValueError("Invalid cloud TCP port")
         hub.cloud_gateway = CloudDeviceGateway(
             hub.registry, port=cloud_tcp_port, ack_timeout=float(os.getenv("SMARTLAMP_ACK_TIMEOUT") or 1.5),
-            on_telemetry=hub.apply_cloud_telemetry,
         )
     builder = CommandBuilder()
     security = SecurityManager(store, logger=hub.add_log)
     device = DeviceLink(
         config["esp32_url"],
         config["serial_port"],
-        on_telemetry=hub.apply_local_telemetry,
         cloud_gateway=hub.cloud_gateway,
         active_device_id=lambda: hub.active_device_id,
         on_ack=lambda ack: hub.update_links(mcu_last_ack=ack),
@@ -75,6 +75,7 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
     }
     hub.attach_device_link(device)
     hub.attach_security(security)
+    photos = services["photos"] = AlarmPhotos()
     notify_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="smartlamp-notify")
     hub_close = hub.close
 
@@ -86,7 +87,7 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
 
     hub.close = close_all
 
-    def send_lamp_updates(updates: dict, *, queued=False) -> None:
+    def send_lamp_updates(updates: dict, *, queued=False):
         commands = {
             "power": builder.build_power, "brightness": builder.build_brightness,
             "cct": builder.build_cct, "mode": builder.build_mode, "target_lux": builder.build_target_lux,
@@ -94,16 +95,27 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         # BRIGHT forces MANUAL; apply the requested mode afterward.
         # Set explicit CCT/target overrides after MODE loads its presets.
         fields = ("power", "brightness", "mode", "cct", "target_lux")
-        send = device.enqueue_command if queued else device.send_command
-        for field in fields:
-            if field in updates:
-                send(commands[field](updates[field]))
+        target = device.target()
+        frames = [commands[k](updates[k]) for k in fields if k in updates]
+        if queued:
+            if target.transport == 'demo':
+                hub.update_lamp(updates)
+                return {'status': 'simulated'}
+            for frame in frames:
+                device.enqueue_command(frame, target=target)
+            return {'status': 'queued'}
+        result = device.execute(frames, target)
+        if result['status'] == 'simulated':
+            hub.update_lamp(updates)
+        return result
 
-    def save_snapshot(uploaded_image=None) -> str:
+    def save_snapshot(uploaded_image=None, *, allow_demo=True, publish=True) -> str | None:
         camera = services["camera"]
         jpeg = camera.frame_jpeg() if camera and camera.camera_ready else None
         if uploaded_image is not None:
             image = uploaded_image
+        elif jpeg is None and not allow_demo:
+            return None
         elif jpeg is None:
             image = np.zeros((480, 640, 3), dtype=np.uint8)
             cv2.rectangle(image, (0, 0), (639, 479), (37, 42, 52), 2)
@@ -114,12 +126,21 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
                 raise ValueError("Camera returned an invalid JPEG frame")
         lamp = hub.get_snapshot()["lamp"]
         url = security.save_snapshot(image, {"lux": lamp["current_lux"], "cct": lamp["cct"]})
-        hub.update_security(last_snapshot_url=url)
+        if publish:
+            hub.update_security(last_snapshot_url=url)
         return url
 
-    def submit_notification(title: str, content: str, pending: dict) -> None:
-        hub.update_security(last_notification=pending.copy())
-        future = notify_worker.submit(security.dispatch_notification, title, content)
+    def submit_notification(title: str, content: str, pending: dict, capture=None) -> None:
+        owner = hub.active_device_id
+        hub.update_security(device_id=owner, last_notification=pending.copy())
+        def deliver():
+            message = content
+            if capture is not None:
+                url = capture.notification_url()
+                message = content.rsplit('\n截图：', 1)[0] + '\n截图：' + (url or '无现场图片')
+            return security.dispatch_notification(title, message)
+
+        future = notify_worker.submit(deliver)
 
         def completed(task):
             error = task.exception()
@@ -129,24 +150,42 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
                 security.last_notification = result
             else:
                 result = task.result()
-            hub.update_security(last_notification=result)
+            hub.update_security(device_id=owner, last_notification=result)
 
         future.add_done_callback(completed)
 
-    def trigger_alarm(reason: str, *, queued: bool = False) -> dict:
-        simulator.set_alarm(True)
+    def trigger_alarm(reason: str, *, queued: bool = False, client_event=None) -> dict:
+        target = device.target()
         frame = builder.build_alarm(True)
-        if queued:
-            device.enqueue_command(frame)
-        else:
-            device.send_command(frame)
-        if device.snapshot()["demo_mode"]:
+        if target.transport == 'demo':
+            simulator.set_alarm(True)
             hub.apply_telemetry(simulator.telemetry())
-        hub.update_security(intrusion_state="alarm")
-        return security.trigger_alert(reason, snapshot_url=save_snapshot(), submit=submit_notification)
+        if queued:
+            device.enqueue_command(frame, target=target)
+        snapshot, capture = None, None
+        if client_event is not None:
+            client_event['event_id'], capture = photos.issue((session['client'], target.device_id))
+        hub.update_security(intrusion_state='alarm', last_snapshot_url=None)
+        if client_event is None:
+            try:
+                camera = services['camera']
+                demo = target.transport == 'demo' and not queued and not (camera and camera.camera_ready)
+                url = save_snapshot(allow_demo=demo)
+                if not demo:
+                    snapshot = url
+            except (OSError, ValueError, cv2.error) as exc:
+                hub.add_log(f'Alarm capture failed: {exc}', 'ERROR')
+        alert = security.trigger_alert(reason, snapshot_url=snapshot,
+                                       submit=lambda *args: submit_notification(*args, capture=capture))
+        if queued:
+            alert['result'] = {'status': 'queued'}
+        else:
+            alert['result'] = device.execute([frame], target)
+        return alert
 
-    def dispatch_gesture(gesture: str, *, queued=False) -> str:
-        state = hub.get_snapshot()
+    def dispatch_gesture(gesture: str, *, queued=False, simulation=None, client_event=None) -> str:
+        view = simulation or hub
+        state = view.get_snapshot()
         if state["vision"]["interaction_mode"] != "gesture":
             hub.add_log(f"Ignored {gesture}; gesture interaction is not active.", "WARN")
             return "手势模式未启用"
@@ -162,15 +201,31 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
             cct = {3000: 4500, 4500: 6000, 6000: 3000}.get(state["lamp"]["cct"], 3000)
             updates, label = {"cct": cct}, "切换色温"
         elif action == "trigger_alarm":
-            trigger_alarm("长持握拳 SOS", queued=queued)
+            if simulation:
+                simulation.simulator.set_alarm(True)
+                simulation.update_security(intrusion_state='alarm')
+                simulation.add_log('仿真：触发紧急报警（不推送）')
+                return '触发紧急报警'
+            outcome = trigger_alarm("长持握拳 SOS", queued=queued or client_event is not None, client_event=client_event)['result']
+            if outcome['status'] not in ('confirmed','queued','simulated'):
+                return '已触发求助，声光报警未确认'
+            if outcome['status'] == 'queued':
+                hub.add_log(f'Gesture {gesture} -> 已提交求助，声光报警待确认')
+                return '已提交求助，声光报警待确认'
             hub.update_vision(last_action="触发紧急报警")
             hub.add_log(f"Gesture {gesture} -> 触发紧急报警")
             return "触发紧急报警"
         else:
             hub.add_log(f"Unsupported gesture mapping: {action}", "WARN")
             return "未配置手势动作"
-        send_lamp_updates(updates, queued=queued)
-        hub.update_lamp(updates)
+        if simulation:
+            simulation.update_lamp(updates)
+            return label
+        result = send_lamp_updates(updates, queued=queued)
+        if result['status'] == 'queued':
+            label = '已提交：' + label
+        elif result['status'] not in ('confirmed', 'simulated'):
+            label = '执行未确认：' + label
         hub.update_vision(last_action=label)
         hub.add_log(f"Gesture {gesture} -> {label}")
         return label
@@ -182,7 +237,8 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
             if hub.get_snapshot()["vision"]["interaction_mode"] != "gesture":
                 return
             device.enqueue_command(builder.build_brightness(pinch_brightness), coalesce_key="BRIGHT")
-            hub.update_lamp({"brightness": pinch_brightness, "mode": "MANUAL"})
+            if device.target().transport == 'demo':
+                hub.update_lamp({"brightness": pinch_brightness, "mode": "MANUAL"})
             hub.update_vision(last_action=f"捏合调光 {pinch_brightness}%")
 
     def camera_trigger(gesture: str) -> None:
@@ -210,9 +266,20 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         services["camera"] = camera
         hub.attach_camera(camera)
 
-    demo_gestures = GestureStateMachine(dropout_tolerance_seconds=0)
+    demo_gestures = GestureStateMachine(dropout_tolerance_seconds=0, max_frame_gap=None)
 
-    def handle_simulated_gesture(payload: dict, machine=demo_gestures, *, now=None) -> dict:
+    sandbox = SmartLampHub(store, PidSimulator())
+
+    def simulation_view():
+        # Only the local standalone demo may share its simulated state. A live
+        # client's preview never writes to the device-facing hub.
+        if not hub.cloud_gateway and hub.active_device_id == 'lamp-main' and device.target().transport == 'demo':
+            return hub
+        config = hub.get_snapshot()['vision']
+        sandbox.update_vision(interaction_mode=config['interaction_mode'], mapping=config['mapping'])
+        return sandbox
+
+    def observe(payload, machine, now):
         gesture = payload.get("gesture")
         active = payload.get("active")
         if (not isinstance(active, bool) or
@@ -222,26 +289,35 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         if gesture == "pinch_dim" and active:
             if isinstance(brightness, bool) or not isinstance(brightness, int) or not 5 <= brightness <= 100:
                 raise ValueError("brightness must be an integer from 5 to 100")
-        update = machine.update(gesture if active else None, brightness=brightness, now=now)
-        hub.update_vision(detected_gesture=update.gesture, gesture_progress=update.progress)
-        gesture_mode_active = hub.get_snapshot()["vision"]["interaction_mode"] == "gesture"
+        return machine.update(gesture if active else None, brightness=brightness, now=now)
+
+    def dispatch_update(update, simulation=None):
+        view = simulation or hub
+        view.update_vision(detected_gesture=update.gesture, gesture_progress=update.progress)
+        gesture_mode_active = view.get_snapshot()["vision"]["interaction_mode"] == "gesture"
         action_label = None
         ignored_by_mode = False
+        extra = {}
         if update.triggered:
-            hub.update_vision(last_triggered_gesture=update.triggered)
-            action_label = dispatch_gesture(update.triggered)
+            view.update_vision(last_triggered_gesture=update.triggered)
+            action_label = dispatch_gesture(update.triggered, simulation=simulation, client_event=extra)
             ignored_by_mode = not gesture_mode_active
-            hub.update_vision(last_action=action_label)
+            view.update_vision(last_action=action_label)
         if update.brightness is not None:
             if gesture_mode_active:
-                device.send_command(builder.build_brightness(update.brightness))
-                hub.update_lamp({"brightness": update.brightness, "mode": "MANUAL"})
-                action_label = f"捏合调光 {update.brightness}%"
-                hub.update_vision(last_action=action_label)
+                if simulation:
+                    simulation.update_lamp({'brightness':update.brightness, 'mode':'MANUAL'})
+                    outcome = {'status':'simulated'}
+                else:
+                    outcome = send_lamp_updates({'brightness':update.brightness})
+                action_label = (f"捏合调光 {update.brightness}%" if outcome['status'] in ('confirmed','simulated')
+                                else '调光执行未确认')
+                view.update_vision(last_action=action_label)
             else:
                 ignored_by_mode = True
                 action_label = "手势模式未启用"
         return {
+            **extra,
             "gesture": update.gesture,
             "gesture_progress": update.progress,
             "triggered": update.triggered,
@@ -249,28 +325,45 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
             "ignored_by_mode": ignored_by_mode,
         }
 
-    client_lock = threading.Lock()
-    client_gestures = GestureStateMachine()
+    def handle_simulated_gesture(payload, simulation):
+        with client_lock:
+            update = observe(payload, demo_gestures, None)
+        return dispatch_update(update, simulation)
 
-    last_client_frame = None
-    client_context = None
+    client_lock = threading.Lock()
+    clients = OrderedDict()
 
     def handle_client_gesture(payload):
-        nonlocal client_gestures, last_client_frame, client_context
+        source, frame = payload.get('source_id'), payload.get('frame_id')
+        if 'source_id' in payload or 'frame_id' in payload:
+            if (not isinstance(source, str) or not 1 <= len(source) <= 64
+                    or type(frame) is not int or frame < 0):
+                raise ValueError('source_id and nonnegative integer frame_id required together')
         with client_lock:
             now = time.monotonic()
-            context = hub.gesture_context()
-            if last_client_frame is None or now - last_client_frame > 0.30 or context != client_context:
-                client_gestures = GestureStateMachine()
-            result = handle_simulated_gesture(payload, client_gestures, now=now)
-            last_client_frame, client_context = now, context
-            return result
+            key = session['client']
+            context = (source, hub.gesture_context())
+            previous, last, seen, machine = clients.pop(key, (None, None, None, None))
+            if previous != context:
+                machine, seen = GestureStateMachine(), None
+            elif now - last > 0.30 or now < last:
+                machine.reset()
+            if payload.get('camera_ready') is False or (seen is not None and frame <= seen):
+                machine.reset()
+                payload = dict(payload, gesture=None, active=False)
+            clients[key] = (context, now, frame if seen is None else max(seen, frame), machine)
+            if len(clients) > 256:
+                clients.popitem(last=False)
+            update = observe(payload, machine, now)
+        # No hardware ACK waits under the client observation lock.
+        return dispatch_update(update)
 
     services["handle_client_gesture"] = handle_client_gesture
     services["send_lamp_updates"] = send_lamp_updates
     services["save_snapshot"] = save_snapshot
     services["trigger_alarm"] = trigger_alarm
     services["handle_simulated_gesture"] = handle_simulated_gesture
+    services["simulation_view"] = simulation_view
     register_routes(flask_app, services)
     flask_app.extensions["smartlamp"] = services
     return flask_app

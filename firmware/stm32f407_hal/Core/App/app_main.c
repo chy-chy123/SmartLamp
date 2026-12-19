@@ -12,6 +12,7 @@ extern I2C_HandleTypeDef hi2c1;
 
 #define DMA_SIZE 128u
 #define RING_SIZE 512u
+#define ACK_SLOTS 8u
 typedef struct {
     UART_HandleTypeDef *uart;
     uint8_t dma[DMA_SIZE],ring[RING_SIZE];
@@ -20,7 +21,7 @@ typedef struct {
     volatile bool overflow,restart;
     ProtocolRx parser;
     char outgoing[160];
-    char ack_queue[8][48];
+    char ack_queue[ACK_SLOTS][48];
     unsigned ack_head,ack_tail;
     bool tel_dirty;
     uint32_t tel_at;
@@ -75,7 +76,7 @@ void app_uart_error(UART_HandleTypeDef *u) {
 }
 static void tx(const char *line,void *ctx) {
     Link *l=ctx;
-    unsigned next=(l->ack_head+1)%8;
+    unsigned next=(l->ack_head+1u)%ACK_SLOTS;
     if(next==l->ack_tail) {++io_errors;return;}
     size_t n=strlen(line);
     if(n>=sizeof l->ack_queue[0]) {++io_errors;return;}
@@ -93,7 +94,7 @@ static bool send_async(Link *l,const char *line) {
 }
 static void flush_ack(Link *l) {
     if(l->ack_tail!=l->ack_head && send_async(l,l->ack_queue[l->ack_tail]))
-        l->ack_tail=(l->ack_tail+1)%8;
+        l->ack_tail=(l->ack_tail+1u)%ACK_SLOTS;
 }
 static void drain(Link *l) {
     if(l->restart) {
@@ -106,6 +107,10 @@ static void drain(Link *l) {
         l->overflow=false;l->tail=l->head;l->parser.overflow=true;++io_errors;
     }
     while(l->tail!=l->head) {
+        /* RX ISR only appends bytes. Only this task produces replies, so a
+           free slot here guarantees protocol_feed can commit one command.
+           Leave unconsumed bytes in the RX ring while TX is backpressured. */
+        if((l->ack_head+1u)%ACK_SLOTS==l->ack_tail)break;
         uint8_t ch=l->ring[l->tail];l->tail=(l->tail+1)%RING_SIZE;
         uint16_t old=state.bright;LampMode mode=state.mode;
         protocol_feed(&l->parser,&state,&ch,1,tx,l);
@@ -118,6 +123,7 @@ HAL_StatusTypeDef app_main_init(void) {
     encoder=(uint16_t)__HAL_TIM_GET_COUNTER(&htim3);
     links[0].uart=&huart1;links[1].uart=&huart2;
     for(unsigned i=0;i<2;++i)if(start_rx(&links[i])!=HAL_OK)return HAL_ERROR;
+    state.lux_invalid=true;
     sensor_ready=bh1750_init(&hi2c1)==HAL_OK;
     oled_ready=oled_ui_init(&oled,&hi2c1)==HAL_OK;
     if(!sensor_ready || !oled_ready)++io_errors;
@@ -157,9 +163,20 @@ void app_main_tick(void) {
     uint32_t ramp=300u;
     if(now-lux_at>=200) {
         lux_at=now;
-        if(!sensor_ready) {sensor_ready=bh1750_init(&hi2c1)==HAL_OK;if(!sensor_ready)++io_errors;}
-        else if(bh1750_read(&hi2c1,&state.lux)!=HAL_OK){sensor_ready=false;++io_errors;}
-        else if(!control_changed && state.power && (state.mode==AUTO || state.mode==FOCUS)) {
+        if(!sensor_ready) {
+            /* Initialization is not a measurement. Wait a full sample period. */
+            sensor_ready=bh1750_init(&hi2c1)==HAL_OK;
+            if(!sensor_ready)++io_errors;
+        } else if(bh1750_read(&hi2c1,&state.lux)!=HAL_OK) {
+            sensor_ready=false;
+            state.lux_invalid=true;
+            ++io_errors;
+            mark_dirty();
+        } else if(state.lux_invalid) {
+            state.lux_invalid=false;
+            pid_lux_reset(&pid,state.bright);
+            mark_dirty();
+        } else if(!control_changed && state.power && (state.mode==AUTO || state.mode==FOCUS)) {
             uint16_t previous=state.bright;
             state.bright=(uint16_t)(pid_lux_step(&pid,state.target_lux,state.lux)+0.5f);
             if(state.bright!=previous)ramp=120u;

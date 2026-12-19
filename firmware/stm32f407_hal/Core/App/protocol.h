@@ -8,7 +8,7 @@ typedef struct {
     bool power, presence, alarm, armed;
     uint16_t bright, cct, lux, target_lux;
     LampMode mode;
-    bool manual_power_changed;
+    bool manual_power_changed, lux_invalid;
 } LampState;
 #define PRESENCE_OFF_DELAY_MS 60000u
 typedef struct {uint32_t absent_since; bool timing, auto_off_by_presence;} PresenceCtrl;

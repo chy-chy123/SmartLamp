@@ -17,8 +17,13 @@
         return window.SmartLampUI;
     }
 
+    function hasFiniteNumber(val) {
+        return typeof val === "number" && Number.isFinite(val);
+    }
+
     function cctToRgb(cct) {
-        const t = Math.max(0, Math.min(1, (Number(cct || 4200) - 2700) / 3800));
+        const safeCct = hasFiniteNumber(cct) ? cct : 4200;
+        const t = Math.max(0, Math.min(1, (safeCct - 2700) / 3800));
         const warm = [255, 171, 82];
         const cool = [203, 226, 255];
         return warm.map((w, i) => Math.round(w + (cool[i] - w) * t));
@@ -69,10 +74,31 @@
         window.location.href = `/3d/?device_id=${id}&preset=${preset}`;
     }
 
+    // FE02：切灯先锁定代数并清理旧任务，校验返回 active_device_id 一致后才提交渲染
     async function selectDevice(deviceId) {
-        const result = await api().post(`/api/devices/${encodeURIComponent(deviceId)}/select`, {});
-        if (result.state) api().render(result.state);
-        return result;
+        const epoch = api().beginDeviceSwitch(deviceId);
+        try {
+            const result = await api().post(`/api/devices/${encodeURIComponent(deviceId)}/select`, {});
+            if (result.active_device_id && result.active_device_id !== deviceId) {
+                api().finishDeviceSwitch(epoch, null, false);
+                throw new Error(`设备切换结果不一致（期望 ${deviceId}，实际 ${result.active_device_id}）`);
+            }
+            api().finishDeviceSwitch(epoch, result.state || null, true);
+            return result;
+        } catch (err) {
+            api().finishDeviceSwitch(epoch, null, false);
+            throw err;
+        }
+    }
+
+    function clearSensitiveUi() {
+        const snippetPre = $("#esp32SnippetPre");
+        if (snippetPre) snippetPre.textContent = "";
+        $("#tokenResultBox")?.classList.add("hidden");
+        $("#addDeviceForm")?.classList.remove("hidden");
+        $("#addDeviceModal")?.classList.add("hidden");
+        $("#deviceActionModal")?.classList.add("hidden");
+        selectedActionDevice = null;
     }
 
     function openActionModal(device) {
@@ -98,11 +124,14 @@
         $("#addDeviceForm")?.reset();
         $("#addDeviceForm")?.classList.remove("hidden");
         $("#tokenResultBox")?.classList.add("hidden");
+        if ($("#esp32SnippetPre")) $("#esp32SnippetPre").textContent = "";
         $("#addDeviceModal")?.classList.remove("hidden");
         $("#newDeviceName")?.focus();
     }
 
     function closeAddDeviceModal() {
+        if ($("#esp32SnippetPre")) $("#esp32SnippetPre").textContent = "";
+        $("#tokenResultBox")?.classList.add("hidden");
         $("#addDeviceModal")?.classList.add("hidden");
     }
 
@@ -126,7 +155,7 @@
         if (gwDot && gwText) {
             const enabled = Boolean(links.cloud_gateway_enabled);
             gwDot.classList.remove("ok", "warn", "err");
-            gwDot.classList.add(onlineCount > 0 ? "ok" : (enabled ? "warn" : "warn"));
+            gwDot.classList.add(onlineCount > 0 ? "ok" : "warn");
             gwText.textContent = enabled
                 ? `云端 TCP:${links.cloud_tcp_port || 9000} 已监听 · ${onlineCount}/${devices.length} 台在线`
                 : `本地中控模式 · ${onlineCount}/${devices.length} 台硬件在线`;
@@ -134,19 +163,29 @@
         if ($("#hubSummaryText")) {
             $("#hubSummaryText").textContent = onlineCount > 0
                 ? `已有 ${onlineCount} 台实体设备实时在线。点击任意设备即可进入控制终端或 1:1 真实 STL 实体 3D 拆解页。`
-                : "台灯烧录一次固件即可永久自动连接云端；离线时也可点击台灯卡片进入仿真控制或 1:1 真实 STL 3D 实体拆解。";
+                : "台灯烧录一次固件即可永久自动连接云端；离线时也可点击台灯卡片进入仿真控制或 1:1 真实 STL 实体 3D 拆解。";
         }
 
         const grid = $("#deviceCardGrid");
         if (!grid) return;
         const fragment = document.createDocumentFragment();
+        const activeTelState = api()?.assessTelemetryState?.(state) || null;
 
         devices.forEach((dev) => {
-            const lamp = dev.lamp || (dev.is_active ? state.lamp : null) || {};
-            const power = Boolean(lamp.power);
-            const cct = Number(lamp.cct || 4200);
-            const bright = Number(lamp.brightness ?? 0);
-            const lux = Number(lamp.current_lux ?? 0);
+            const lamp = dev.lamp || (dev.is_active ? state.lamp : null) || null;
+            const awaitingFirst = Boolean(
+                dev.online && (
+                    (dev.is_active && activeTelState?.kind === "awaiting_telemetry") ||
+                    dev.telemetry_valid === false ||
+                    (lamp && lamp.telemetry_ready === false)
+                )
+            );
+            const hasLamp = Boolean(lamp && !awaitingFirst);
+            const power = hasLamp && typeof lamp.power === "boolean" ? lamp.power : false;
+            const cct = hasLamp && hasFiniteNumber(lamp.cct) ? lamp.cct : null;
+            const bright = hasLamp && hasFiniteNumber(lamp.brightness) ? lamp.brightness : null;
+            const lux = hasLamp && hasFiniteNumber(lamp.current_lux) ? lamp.current_lux : null;
+            const modeText = hasLamp && lamp.mode ? lamp.mode : "—";
             const rgb = cctToRgb(cct);
             const rgbCss = `rgb(${rgb.join(",")})`;
             const isGps = dev.type === "gps_tag";
@@ -154,15 +193,22 @@
             const card = document.createElement("article");
             card.className = `hub-device-card${dev.is_active ? " is-active" : ""}`;
             card.style.setProperty("--card-rgb", rgb.join(","));
-            card.style.setProperty("--card-glow", power ? String(Math.max(0.14, bright / 240)) : "0.04");
+            card.style.setProperty("--card-glow", power && bright !== null ? String(Math.max(0.14, bright / 240)) : "0.04");
             const transportLabel = dev.online
-                ? (dev.transport === "cloud" ? "云端在线" : `在线 · ${dev.transport}`)
+                ? (awaitingFirst ? "在线 · 待首帧" : (dev.transport === "cloud" ? "云端在线" : `在线 · ${dev.transport}`))
                 : "离线 · 可仿真";
+
+            const luxDisplay = isGps ? "—" : (lux === null ? "—" : `${lux} Lx`);
+            const brightCctDisplay = isGps
+                ? "—"
+                : (bright === null && cct === null
+                    ? "—"
+                    : `${power ? (bright ?? "—") : (hasLamp ? 0 : "—")}% · ${cct === null ? "—" : `${cct}K`}`);
 
             card.innerHTML = `
                 <div class="hub-card-top">
                     <span class="hub-online-chip${dev.online ? " online" : ""}">
-                        <span class="dot ${dev.online ? "ok" : "warn"}"></span>
+                        <span class="dot ${dev.online ? (awaitingFirst ? "warn" : "ok") : "warn"}"></span>
                         ${transportLabel}
                     </span>
                     <span class="hud-mono" style="font-size:10.5px;color:#94a3b8">${dev.is_active ? "当前选中" : (PRESET_LABELS[dev.model_preset] || "SmartLamp")}</span>
@@ -173,9 +219,9 @@
                     <div class="hub-card-id"></div>
                 </div>
                 <div class="hub-card-stats">
-                    <div class="hub-stat-cell"><div class="hub-stat-k">桌面照度</div><div class="hub-stat-v">${isGps ? "--" : `${lux} Lx`}</div></div>
-                    <div class="hub-stat-cell"><div class="hub-stat-k">亮度 / 色温</div><div class="hub-stat-v">${isGps ? "--" : `${power ? bright : 0}% · ${cct}K`}</div></div>
-                    <div class="hub-stat-cell"><div class="hub-stat-k">模式</div><div class="hub-stat-v">${isGps ? "定位" : (lamp.mode || "AUTO")}</div></div>
+                    <div class="hub-stat-cell"><div class="hub-stat-k">桌面照度</div><div class="hub-stat-v">${luxDisplay}</div></div>
+                    <div class="hub-stat-cell"><div class="hub-stat-k">亮度 / 色温</div><div class="hub-stat-v">${brightCctDisplay}</div></div>
+                    <div class="hub-stat-cell"><div class="hub-stat-k">模式</div><div class="hub-stat-v">${isGps ? "定位" : modeText}</div></div>
                 </div>
                 <div class="hub-card-actions">
                     <button class="primary-btn" data-card-act="control" type="button">控制终端</button>
@@ -228,6 +274,13 @@
         $("#doneTokenBtn")?.addEventListener("click", closeAddDeviceModal);
         $("#closeActionModalBtn")?.addEventListener("click", closeActionModal);
 
+        // 支持按 Esc 关闭非鉴权弹窗
+        window.addEventListener("keydown", (event) => {
+            if (event.key !== "Escape") return;
+            if (!$("#addDeviceModal")?.classList.contains("hidden")) closeAddDeviceModal();
+            if (!$("#deviceActionModal")?.classList.contains("hidden")) closeActionModal();
+        });
+
         $("#copySnippetBtn")?.addEventListener("click", async () => {
             const text = $("#esp32SnippetPre")?.textContent || "";
             try {
@@ -251,7 +304,7 @@
                 const res = await api().post("/api/devices", payload);
                 api().toast(`已添加设备：${res.device.name}`);
                 showTokenResult(res.esp32_config_snippet);
-                api().render(await api().requestJson("/api/state"));
+                api().render(await api().requestJson("/api/state?v=2"));
             } catch (err) {
                 api().toast(err.message || "创建设备失败");
             }
@@ -288,7 +341,7 @@
                     body: JSON.stringify({ name: nextName.trim() })
                 });
                 closeActionModal();
-                api().render(await api().requestJson("/api/state"));
+                api().render(await api().requestJson("/api/state?v=2"));
                 api().toast("设备名称已更新");
             } catch (err) {
                 api().toast(err.message || "重命名失败");
@@ -314,14 +367,14 @@
             try {
                 await api().requestJson(`/api/devices/${encodeURIComponent(selectedActionDevice.id)}`, { method: "DELETE" });
                 closeActionModal();
-                api().render(await api().requestJson("/api/state"));
+                api().render(await api().requestJson("/api/state?v=2"));
                 api().toast("设备已删除");
             } catch (err) {
                 api().toast(err.message || "无法删除设备");
             }
         });
 
-        // 云端密码解锁与登出
+        // 云端密码解锁与登出（FE05：全量清理 SSE/轮询/摄像头/调试任务/敏感令牌片段）
         $("#authForm")?.addEventListener("submit", async (event) => {
             event.preventDefault();
             const password = $("#authPasswordInput").value;
@@ -332,7 +385,7 @@
                 $("#authPasswordInput").value = "";
                 $("#authModal")?.classList.add("hidden");
                 $("#logoutBtn")?.classList.remove("hidden");
-                api().toast("登录成功，已解锁 SmartLamp Hub");
+                api().toast("登录成功，已解锁 SmartLamp Hub（摄像头不会自动重启）");
                 await api().startLiveSync();
             } catch (err) {
                 if (errBox) {
@@ -344,11 +397,16 @@
 
         $("#logoutBtn")?.addEventListener("click", async () => {
             try {
-                api().closeStream();
+                // 先在会话尚有效时发送一次客户端视觉失活（若有活跃镜头），再清理同步并登出
+                await api().stopAllSync({ notifyServer: true });
+                clearSensitiveUi();
                 await api().post("/api/auth/logout", {});
                 $("#authModal")?.classList.remove("hidden");
-                api().toast("控制台已锁定");
+                $("#authPasswordInput")?.focus();
+                api().toast("控制台已锁定，所有后台同步与镜头已停止");
             } catch (err) {
+                api().stopAllSync({ notifyServer: false });
+                clearSensitiveUi();
                 api().toast(err.message || "锁定失败");
             }
         });
@@ -358,8 +416,10 @@
             $("#logoutBtn")?.classList.toggle("hidden", !auth.auth_required);
         });
 
+        // 401 弹锁：严格 notifyServer:false，严禁触发二次请求死循环（FE05）
         window.addEventListener("smartlamp:auth-required", () => {
-            api()?.closeStream();
+            api()?.stopAllSync({ notifyServer: false });
+            clearSensitiveUi();
             $("#authModal")?.classList.remove("hidden");
             $("#authPasswordInput")?.focus();
         });

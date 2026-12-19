@@ -5,7 +5,7 @@ import socket
 import threading
 import time
 
-from .device_link import DeviceLink, PendingAck
+from .device_link import DeviceLink, PendingAck, fresh_sample, record_sample
 from .protocol import CommandBuilder, parse_ack_line, parse_telemetry_line
 
 AUTH = re.compile(rb"AUTH:([A-Za-z0-9_-]{1,32}):([A-Za-z0-9._-]{8,128})")
@@ -25,6 +25,7 @@ class CloudDeviceGateway:
     def __init__(self, registry, host="0.0.0.0", port=9000, ack_timeout=1.5,
                  on_telemetry=None, on_ack=None, on_status_change=None, logger=None, clock=time.time,
                  max_connections: int = 64):
+        self.monotonic = time.monotonic
         self.max_connections = max_connections
         self._auth_lock = threading.Lock()
         self.registry, self.host, self.port, self.ack_timeout = registry, host, port, ack_timeout
@@ -143,7 +144,7 @@ class CloudDeviceGateway:
                                 return
                             old = self._sessions.get(device_id)
                             session = self._sessions[device_id] = candidate
-                            self._runtime.setdefault(device_id, {}).update(online=True, last_seen_at=self.clock())
+                            self._runtime[device_id] = dict(online=True, last_seen_at=self.clock())
                 if session is None:
                     sock.sendall(b"AUTH_ERR:UNAUTHORIZED\n")
                     return
@@ -190,7 +191,7 @@ class CloudDeviceGateway:
 
     def _line(self, device_id, session, line):
         try:
-            telemetry = parse_telemetry_line(line) if line.startswith("TEL:") else None
+            telemetry = parse_telemetry_line(line) if line.startswith(("TEL:", "TEL2:")) else None
             ack = None if telemetry else parse_ack_line(line)
             if ack and ((ack["type"] == "ACK" and ack["status"] not in {"OK", "PONG"})
                         or (ack["type"] == "ERR" and ack["code"] not in {"BAD_FORMAT", "OUT_OF_RANGE"})):
@@ -206,7 +207,7 @@ class CloudDeviceGateway:
             runtime = self._runtime[device_id]
             runtime["last_seen_at"] = self.clock()
             if telemetry:
-                runtime.update(telemetry=telemetry, telemetry_at=runtime["last_seen_at"])
+                record_sample(runtime, telemetry, runtime["last_seen_at"], self.monotonic())
             else:
                 runtime["last_ack"] = line
                 pending = session.pending.get(ack["seq"])
@@ -216,6 +217,7 @@ class CloudDeviceGateway:
                     elif ack["status"] == pending.expected:
                         pending.result = "ack"
                     if pending.result:
+                        runtime["matched_ack"] = True
                         pending.event.set()
         if telemetry and self.on_telemetry:
             self.on_telemetry(device_id, telemetry)
@@ -229,28 +231,30 @@ class CloudDeviceGateway:
             with self._lock:
                 if self._sessions.get(device_id) is not session:
                     return
-            if not self._exchange(device_id, session, self._builder.build_ping()):
+            if self.exchange(device_id, session, self._builder.build_ping()) != "ack":
                 self._drop(device_id, session)
                 return
 
-    def _exchange(self, device_id, session, frame):
+    def exchange(self, device_id, session, frame):
         seq, expected = DeviceLink._frame_info(frame)
         pending = PendingAck(session, expected)
         with self._lock:
             if self._sessions.get(device_id) is not session:
-                return False
+                return "not_sent"
             if seq in session.pending:
                 raise ValueError("Cloud command sequence already pending")
             session.pending[seq] = pending
         try:
             with session.write_lock:
+                if self.session_for(device_id) is not session:
+                    return 'not_sent'
                 session.sock.sendall(frame.encode("ascii"))
             pending.event.wait(self.ack_timeout)
-            return pending.result == "ack"
+            return pending.result or "unknown"
         except OSError as exc:
             self._log(f"Cloud write failed: {type(exc).__name__}")
             self._drop(device_id, session)
-            return False
+            return "unknown"
         finally:
             with self._lock:
                 session.pending.pop(seq, None)
@@ -274,10 +278,14 @@ class CloudDeviceGateway:
             if self._sessions.get(device_id) is not session:
                 return
             del self._sessions[device_id]
-            self._runtime[device_id]["online"] = False
+            self._runtime[device_id] = dict(online=False, last_seen_at=self._runtime[device_id]["last_seen_at"])
         self._terminate(session)
         if self.on_status_change:
             self.on_status_change(device_id, False)
+
+    def session_for(self, device_id):
+        with self._lock:
+            return self._sessions.get(device_id)
 
     def is_online(self, device_id):
         with self._lock:
@@ -290,7 +298,7 @@ class CloudDeviceGateway:
     def send_command(self, device_id, frame):
         with self._lock:
             session = self._sessions.get(device_id)
-        return self._exchange(device_id, session, frame) if session else False
+        return self.exchange(device_id, session, frame) == "ack" if session else False
 
     def disconnect_device(self, device_id):
         with self._auth_lock, self._lock:
@@ -301,7 +309,8 @@ class CloudDeviceGateway:
     def device_runtime(self, device_id):
         from copy import deepcopy
         with self._lock:
-            return deepcopy(self._runtime.get(device_id, {"online": False}))
+            runtime = deepcopy(self._runtime.get(device_id, {"online": False}))
+        return fresh_sample(runtime, self.monotonic()) if 'sample_time' in runtime else runtime
 
     def close(self):
         with self._lock:

@@ -130,6 +130,7 @@ def serve():
                     client = replacement
                     client.setblocking(False)
                     to_uart = Lines()
+                    to_pc = Lines()
             if client is not None:
                 try:
                     data = client.recv(512)
@@ -147,7 +148,7 @@ def serve():
                             if uart.write(line) != len(line):
                                 raise OSError("Short UART write")
             if uart.any():
-                for line in to_pc.feed(uart.read(512) or b"", (b"ACK:", b"ERR:", b"TEL:")):
+                for line in to_pc.feed(uart.read(512) or b"", (b"ACK:", b"ERR:", b"TEL:", b"TEL2:")):
                     if client is not None:
                         # MicroPython sendall is only defined for blocking sockets.
                         # Bound the timeout; drop a slow client rather than buffering stale ACKs.

@@ -2,12 +2,13 @@ import base64
 import binascii
 import hmac
 import math
+import secrets
 import os
 from pathlib import Path
 
 import cv2
 import numpy as np
-from flask import Response, abort, jsonify, request, session, send_from_directory
+from flask import g, Response, abort, jsonify, request, session, send_from_directory
 
 LIMIT = 2 * 1024 * 1024
 HARDWARE = Path(__file__).resolve().parents[1] / "hardware"
@@ -50,6 +51,25 @@ def register_cloud_routes(app, services, json_object):
         if protected and request.endpoint not in {"auth_status", "auth_login", "auth_logout"}:
             if not authenticated():
                 return jsonify(ok=False, error="authentication required"), 401
+
+            if 'client' not in session:
+                session['client'] = secrets.token_hex(16)
+            g.lamp_id = session.setdefault('lamp_id', hub.active_device_id)
+            if g.lamp_id not in {row['id'] for row in registry.list_public(None, {})}:
+                if request.method == 'POST' and request.endpoint != 'select_device':
+                    return missing()
+                g.lamp_id = hub._default_id
+            if request.endpoint in {'api_state', 'api_stream', 'api_lamp', 'api_security',
+                                    'api_alarm', 'client_gesture', 'api_snapshot', 'api_vision_config', 'api_config'}:
+                payload = request.get_json(silent=True) if request.is_json else None
+                ids = request.args.getlist('device_id')
+                if isinstance(payload, dict) and 'device_id' in payload:
+                    ids.append(payload['device_id'])
+                if any(value != g.lamp_id for value in ids):
+                    return jsonify(ok=False, error='device selection mismatch', state=hub.get_snapshot()), 409
+            if request.endpoint in {'api_lamp','api_alarm','api_security','client_gesture',
+                                    'api_config','api_vision_config'}:
+                g.target = services['device'].bind(g.lamp_id)
 
     @app.get("/api/auth/status")
     def auth_status():
@@ -119,12 +139,15 @@ def register_cloud_routes(app, services, json_object):
             return missing()
         if gateway:
             gateway.disconnect_device(device_id)
+        if session.get('lamp_id') == device_id:
+            session['lamp_id'] = hub.active_device_id
         return jsonify(ok=True, active_device_id=hub.active_device_id)
 
     @app.post("/api/devices/<device_id>/select")
     def select_device(device_id):
         try:
             hub.select_device(device_id)
+            session["lamp_id"] = device_id
         except KeyError:
             return missing()
         return jsonify(ok=True, active_device_id=device_id, state=hub.get_snapshot())

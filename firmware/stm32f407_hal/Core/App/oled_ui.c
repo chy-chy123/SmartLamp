@@ -36,7 +36,8 @@ HAL_StatusTypeDef oled_ui_tick(OledUi *o,const LampState *s) {
         snprintf(line,sizeof line,"POWER %s",s->power?"ON":"OFF");text(o,0,line);
         snprintf(line,sizeof line,"BRIGHT %u",(unsigned)s->bright);text(o,1,line);
         snprintf(line,sizeof line,"CCT %u K",(unsigned)s->cct);text(o,2,line);
-        snprintf(line,sizeof line,"LUX %u",(unsigned)s->lux);text(o,3,line);
+        if(s->lux_invalid)text(o,3,"LUX ERR");
+        else {snprintf(line,sizeof line,"LUX %u",(unsigned)s->lux);text(o,3,line);}
         snprintf(line,sizeof line,"MODE %s",protocol_mode_name(s->mode));text(o,4,line);
         snprintf(line,sizeof line,"PRESENCE %u",(unsigned)s->presence);text(o,5,line);
         snprintf(line,sizeof line,"ALARM %u ARM %u",(unsigned)s->alarm,(unsigned)s->armed);text(o,6,line);
