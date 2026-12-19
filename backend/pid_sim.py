@@ -27,14 +27,20 @@ class PidSimulator:
         self._next_tick = self.clock() + PERIOD_SECONDS
         self._lock = threading.RLock()
 
-    def tick(self, now: float | None = None) -> int:
+    def sync_clock(self, now: float | None = None) -> None:
+        with self._lock:
+            self._next_tick = (self.clock() if now is None else now) + PERIOD_SECONDS
+
+    def tick(self, now: float | None = None, *, max_steps: int = 50) -> int:
         now = self.clock() if now is None else now
         count = 0
         with self._lock:
-            while now + 1e-9 >= self._next_tick:
+            while count < max_steps and now + 1e-9 >= self._next_tick:
                 self._step()
                 self._next_tick += PERIOD_SECONDS
                 count += 1
+            if now + 1e-9 >= self._next_tick:
+                self.sync_clock(now)
         return count
 
     def step(self) -> dict[str, int | bool | str]:

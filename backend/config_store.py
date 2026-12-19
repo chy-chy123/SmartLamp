@@ -33,6 +33,11 @@ SECRET_FIELDS = {"pushplus_token", "serverchan_key"}
 CONFIG_FIELDS = set(DEFAULT_CONFIG)
 
 
+def validate_notification_key(value: str) -> None:
+    if not isinstance(value, str) or (value and not re.fullmatch(r"[A-Za-z0-9_-]{4,128}", value)):
+        raise ValueError("Invalid notification credential format")
+
+
 def parse_esp32_endpoint(value: str) -> tuple[str, int] | None:
     """Parse the existing configuration field into the raw TCP destination."""
     if not isinstance(value, str):
@@ -151,8 +156,8 @@ class ConfigStore:
         parse_esp32_endpoint(config["esp32_url"])
         if not isinstance(config["serial_port"], str) or not config["serial_port"]:
             raise ValueError("serial_port must be a non-empty string")
-        if any(not isinstance(config[field], str) for field in SECRET_FIELDS):
-            raise ValueError("Notification credentials must be strings")
+        for field in SECRET_FIELDS:
+            validate_notification_key(config[field])
         if not isinstance(config["mapping"], dict) or any(
             not isinstance(key, str) or not isinstance(value, str)
             for key, value in config["mapping"].items()

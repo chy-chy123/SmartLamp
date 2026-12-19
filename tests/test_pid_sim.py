@@ -1,3 +1,4 @@
+import time
 import unittest
 
 import _smartlamp_test_path
@@ -17,6 +18,23 @@ class FakeClock:
 
 
 class PidSimulatorTests(unittest.TestCase):
+    def test_day_jump_discards_backlog_and_resumes_200ms_cadence(self):
+        clock = FakeClock()
+        sim = PidSimulator(clock)
+        clock.advance(86400.0)
+        start = time.perf_counter()
+        steps = sim.tick()
+        self.assertLess(time.perf_counter() - start, 0.1)
+        self.assertEqual(steps, 50)
+        self.assertEqual(sim.tick(clock.advance(0.199)), 0)
+        self.assertEqual(sim.tick(clock.advance(0.001)), 1)
+        sim.apply_event("dark")
+        for _ in range(100):
+            self.assertEqual(sim.tick(clock.advance(PERIOD_SECONDS)), 1)
+        self.assertLess(abs(sim.current_lux - sim.target_lux), 15)
+        self.assertEqual(sim.tick(clock.advance(60), max_steps=3), 3)
+        self.assertEqual(sim.tick(), 0)
+
     def test_deadband_prevents_brightness_jitter(self):
         clock = FakeClock()
         sim = PidSimulator(clock=clock)

@@ -23,7 +23,10 @@ class CloudDeviceGateway:
     heartbeat_interval = 2.0
 
     def __init__(self, registry, host="0.0.0.0", port=9000, ack_timeout=1.5,
-                 on_telemetry=None, on_ack=None, on_status_change=None, logger=None, clock=time.time):
+                 on_telemetry=None, on_ack=None, on_status_change=None, logger=None, clock=time.time,
+                 max_connections: int = 64):
+        self.max_connections = max_connections
+        self._auth_lock = threading.Lock()
         self.registry, self.host, self.port, self.ack_timeout = registry, host, port, ack_timeout
         self.on_telemetry, self.on_ack, self.on_status_change = on_telemetry, on_ack, on_status_change
         self.logger, self.clock = logger, clock
@@ -80,15 +83,20 @@ class CloudDeviceGateway:
                     self._log(f"Cloud accept failed: {type(exc).__name__}")
                 return
             with self._lock:
-                if self._listener is not listener:
-                    sock.close()
-                    return
-                self._sockets.add(sock)
-                self._launch(self._serve, listener, sock)
+                stopped = self._listener is not listener
+                if not stopped and len(self._sockets) < self.max_connections:
+                    # Count unauthenticated connections too, before creating a worker.
+                    self._sockets.add(sock)
+                    self._launch(self._serve, listener, sock)
+                    continue
+            if not stopped:
+                self._log("Cloud connection limit reached; rejected new socket.")
+            sock.close()
+            if stopped:
+                return
 
     def _authenticate(self, sock):
         line = bytearray()
-        invalid = False
         deadline = time.monotonic() + 3.0
         try:
             while len(line) < 180:
@@ -99,15 +107,13 @@ class CloudDeviceGateway:
                 char = sock.recv(1)
                 if not char or char == b"\n":
                     break
-                if not 32 <= char[0] <= 126:
-                    invalid = True
                 line.extend(char)
         except TimeoutError:
             sock.settimeout(0.25)
             sock.sendall(b"AUTH_ERR:UNAUTHORIZED\n")
             return None
         sock.settimeout(0.25)
-        match = AUTH.fullmatch(line) if char == b"\n" and not invalid else None
+        match = AUTH.fullmatch(line.rstrip(b"\r")) if char == b"\n" else None
         if not match:
             sock.sendall(b"AUTH_ERR:BAD_FORMAT\n")
             sock.shutdown(socket.SHUT_WR)
@@ -121,23 +127,32 @@ class CloudDeviceGateway:
             if not credentials:
                 return
             device_id, token = credentials
-            with self._lock:
-                if self._listener is not listener:
-                    return
-                if not self.registry.verify_token(device_id, token):
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            except OSError as exc:
+                self._log(f"Cloud keepalive unavailable: {type(exc).__name__}")
+
+            candidate = Session(sock)
+            # Serialize the first write with commands, never with other devices' I/O.
+            with candidate.write_lock:
+                # Token rotation/deletion must not race verification and publication.
+                with self._auth_lock:
+                    if self.registry.verify_token(device_id, token):
+                        with self._lock:
+                            if self._listener is not listener:
+                                return
+                            old = self._sessions.get(device_id)
+                            session = self._sessions[device_id] = candidate
+                            self._runtime.setdefault(device_id, {}).update(online=True, last_seen_at=self.clock())
+                if session is None:
                     sock.sendall(b"AUTH_ERR:UNAUTHORIZED\n")
                     return
-                try:
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                except OSError as exc:
-                    self._log(f"Cloud keepalive unavailable: {type(exc).__name__}")
-                sock.sendall(f"AUTH_OK:{device_id}\n".encode("ascii"))
-                old = self._sessions.get(device_id)
-                session = Session(sock)
-                self._sessions[device_id] = session
-                self._runtime.setdefault(device_id, {}).update(online=True, last_seen_at=self.clock())
                 if old:
                     self._terminate(old)
+                sock.sendall(f"AUTH_OK:{device_id}\n".encode("ascii"))
+            with self._lock:
+                if self._sessions.get(device_id) is not session:
+                    return
                 self._launch(self._heartbeat, device_id, session)
             if self.on_status_change:
                 self.on_status_change(device_id, True)
@@ -177,6 +192,9 @@ class CloudDeviceGateway:
         try:
             telemetry = parse_telemetry_line(line) if line.startswith("TEL:") else None
             ack = None if telemetry else parse_ack_line(line)
+            if ack and ((ack["type"] == "ACK" and ack["status"] not in {"OK", "PONG"})
+                        or (ack["type"] == "ERR" and ack["code"] not in {"BAD_FORMAT", "OUT_OF_RANGE"})):
+                raise ValueError("Invalid MCU response")
         except ValueError as exc:
             self._log(f"Invalid cloud protocol frame: {type(exc).__name__}", "DEBUG")
             return
@@ -201,6 +219,8 @@ class CloudDeviceGateway:
                         pending.event.set()
         if telemetry and self.on_telemetry:
             self.on_telemetry(device_id, telemetry)
+        if ack and ack["type"] == "ERR":
+            self._log(f"Cloud device {device_id} rejected command: {ack['code']}", "WARN")
         if ack and self.on_ack:
             self.on_ack(device_id, line)
 
@@ -237,8 +257,9 @@ class CloudDeviceGateway:
 
     def _terminate(self, session):
         session.closed.set()
-        for pending in session.pending.values():
-            pending.event.set()
+        with self._lock:
+            for pending in session.pending.values():
+                pending.event.set()
         self._shutdown(session.sock)
 
     def _shutdown(self, sock):
@@ -254,7 +275,7 @@ class CloudDeviceGateway:
                 return
             del self._sessions[device_id]
             self._runtime[device_id]["online"] = False
-            self._terminate(session)
+        self._terminate(session)
         if self.on_status_change:
             self.on_status_change(device_id, False)
 
@@ -272,7 +293,7 @@ class CloudDeviceGateway:
         return self._exchange(device_id, session, frame) if session else False
 
     def disconnect_device(self, device_id):
-        with self._lock:
+        with self._auth_lock, self._lock:
             session = self._sessions.get(device_id)
         if session:
             self._drop(device_id, session)
@@ -285,10 +306,10 @@ class CloudDeviceGateway:
     def close(self):
         with self._lock:
             listener, self._listener = self._listener, None
-            if listener:
-                listener.close()
             self.bound_port = None
             sessions, sockets, workers = list(self._sessions.items()), list(self._sockets), list(self._workers)
+        if listener:
+            listener.close()
         for device_id, session in sessions:
             self._drop(device_id, session)
         for sock in sockets:

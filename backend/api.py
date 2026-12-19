@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 
-from flask import Response, jsonify, render_template, request, stream_with_context
+from flask import Response, jsonify, render_template, request
 
 
 from .cloud_api import decode_snapshot, register_cloud_routes
@@ -48,14 +50,36 @@ def register_routes(flask_app, services: dict) -> None:
     def api_state():
         return jsonify(hub.get_snapshot())
 
+    max_sse_clients = int(os.getenv("SMARTLAMP_MAX_SSE_CLIENTS") or 8)
+    streams = set()
+    streams_lock = threading.Lock()
+
     @flask_app.get("/api/stream")
     def api_stream():
-        @stream_with_context
+        slot = object()
+        with streams_lock:
+            if len(streams) >= max_sse_clients:
+                return jsonify(ok=False, error="SSE 连接数已达上限，请降级轮询"), 429
+            streams.add(slot)
+
+        def release():
+            with streams_lock:
+                streams.discard(slot)
+
         def events():
-            while True:
-                yield f"data: {json.dumps(hub.get_snapshot(), ensure_ascii=False)}\n\n"
-                time.sleep(0.25)
-        return Response(events(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            try:
+                while not hub._stop.is_set():
+                    yield f"data: {json.dumps(hub.get_snapshot(), ensure_ascii=False)}\n\n"
+                    if hub._stop.wait(0.25):
+                        break
+            finally:
+                release()
+
+        response = Response(events(), mimetype="text/event-stream",
+                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        # HEAD and early disconnects can close an iterator before its first yield.
+        response.call_on_close(release)
+        return response
 
     @flask_app.get("/video_feed")
     def video_feed():
@@ -130,13 +154,7 @@ def register_routes(flask_app, services: dict) -> None:
             hub.apply_telemetry(simulator.telemetry())
         return jsonify({"ok": True, "state": hub.get_snapshot()})
 
-    @flask_app.post("/api/vision/config")
-    def api_vision_config():
-        payload = _json_object()
-        allowed = {"interaction_mode", "min_confidence", "mapping"}
-        if not payload or set(payload) - allowed:
-            raise ValueError("Provide valid vision configuration fields")
-        config = store.save(payload)
+    def apply_vision_config(payload, config):
         if camera and "min_confidence" in payload:
             camera.set_min_confidence(config["min_confidence"])
         if payload.get("interaction_mode") == "auto":
@@ -147,6 +165,15 @@ def register_routes(flask_app, services: dict) -> None:
             services["send_lamp_updates"]({"mode": "MANUAL"})
             hub.update_lamp({"mode": "MANUAL"})
         hub.update_config_view(config)
+
+    @flask_app.post("/api/vision/config")
+    def api_vision_config():
+        payload = _json_object()
+        allowed = {"interaction_mode", "min_confidence", "mapping"}
+        if not payload or set(payload) - allowed:
+            raise ValueError("Provide valid vision configuration fields")
+        config = store.save(payload)
+        apply_vision_config(payload, config)
         return jsonify({"ok": True, "vision": hub.get_snapshot()["vision"]})
 
     @flask_app.post("/api/config")
@@ -169,9 +196,7 @@ def register_routes(flask_app, services: dict) -> None:
         config = store.save(payload)
         if "esp32_url" in payload or "serial_port" in payload:
             device.configure(payload.get("esp32_url"), payload.get("serial_port"))
-        if camera and "min_confidence" in payload:
-            camera.set_min_confidence(config["min_confidence"])
-        hub.update_config_view(config)
+        apply_vision_config(payload, config)
         return jsonify({
             "ok": True,
             "config": store.public_view(),

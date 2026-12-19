@@ -50,12 +50,12 @@ SmartLamp/
 | `.gitignore` / `.gitattributes` | Git 忽略规则（屏蔽敏感 PDF、密钥、日志、本地备份包与编译产物）与跨平台换行符规范 | **v2.0 现行规范** | 朱鸢兄维护 |
 | `AGENTS.md` | 多 Agent 协同军规、分支分工（`main` / `assistant` / `backend` / `frontend`）、八荣八耻与验收制度 | **v2.0 现行规范** | 朱鸢兄维护 / 全员遵守 |
 | `WORKSPACE_MAP.md` | 工作区层级树与每个文件的功能说明书 | **v2.0 现行规范** | 朱鸢兄主导 / 全员同步 |
-| `app.py` | Flask `create_app(enable_camera=None)` 工厂与服务组装，控制入口不超过 250 行 | **v2.0 第四棒合流总验收通过** | 朱鸢兄 / `backend`（Codex） |
-| `backend/` | 配置原子存储、严格 v2 协议、PID 仿真、ESP32/串口链路、手势/摄像头、安防、状态中枢及 REST/SSE API | **v2.0 第四棒合流总验收通过** | 朱鸢兄 / `backend`（Codex） |
+| `app.py` | Flask `create_app(enable_camera=None)` 工厂与服务组装（已移除模块顶层重复实例化） | **v2.5 发审加固已验收** | 朱鸢兄 / `backend`（Codex） |
+| `backend/` | 配置原子存储、严格 v2 协议、PID 仿真、云端反向 TCP 网关、ESP32/串口链路、手势/摄像头、安防、状态中枢及 REST/SSE API | **v2.5 发审加固全绿通过** | 朱鸢兄 / `backend`（Codex） |
 | `requirements.txt` | PC 端依赖：`flask`、`opencv-python`、`mediapipe`、`numpy`、`pyserial`、`pytest` | **已更新** | `assistant` / `backend` |
 | `pytest.ini`、`tests/_smartlamp_test_path.py` | pytest 测试发现与本地隔离 Python 的项目路径引导 | **已配置** | `assistant` |
 | `HANDOFF_WAVE1.md` | 第一阶段改动清单、真实验证命令/输出及前后端复核待办 | **已交接** | `assistant` |
-| `README.md` | v2.0 系统分层架构、快速启动、Python/C99 单元测试与安全红线说明 | **v2.0 已同步** | 朱鸢兄 |
+| `README.md` | v2.5 系统分层架构、快速启动、Python/C99 单元测试与安全红线说明 | **v2.5 已同步** | 朱鸢兄 |
 | `smartlamp.log` / `smartlamp.err.log` | 历史运行控制台输出（日志显示旧版握拳频繁误报问题） | **已纳入 `.gitignore`** | 本地忽略 |
 | `附件2：...申报书.pdf` / `附件4：...中期检查表.pdf` | 原始大学生创新训练项目申报与中期材料（含敏感信息，仅本地留存） | **已纳入 `.gitignore`** | 本地只读 |
 
@@ -65,7 +65,8 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `docs/V2_硬件架构与完整BOM清单.md` | v2.0 零基础完整硬件架构、双色温+BH1750+雷达+编码器+OLED 采购 BOM、STM32F407 引脚冻结总表与电源红线 | **v2.0 唯一硬件基准** | 朱鸢兄 |
 | `docs/V2_终极采购清单与可行性验算.md` | 含 2020 铝型材灯架+30mm 铝灯槽 COB 无颗粒光源、全链路电学/电流/发热/防翻倒数学验算、精准开票下单关键词与零烧板 4 步上电 SOP | **v2.0 实操采购圣经** | 朱鸢兄 |
-| `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 嘉立创 EDA 专业版 130×100mm 全直插转接底板保姆级全流程手册（含热身教程、AD22 快捷键对照、5 分区原理图→转 PCB→精确坐标/布局/规则/布线/铺铜/DRC/下单实操与 18 组冻结网络表） | **v2.0 全流程实操版** | 朱鸢兄 / 队友 A |
+| `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 嘉立创 EDA 专业版 150×110mm 全直插转接底板全流程实操手册（按实拍图校准 D4184、69.9×60.8mm 2×20P 天空星、1N5822+跳线帽防倒灌、全板尺寸跨距表与 18 组网络表） | **v2.5 实物校准版** | 朱鸢兄 / 队友 A |
+| `docs/WORKORDER_AUDIT_HARDENING.md` | 派发给 Codex 的发审前后端/桌面代理/云端网关/部署/ESP32 固件 P0+P1+P2 加固保姆级工单 | **已实证验收合流** | 朱鸢兄 / Codex |
 | `docs/V2_系统架构与协议冻结.md` | v2.0 `CMD:<seq>`/`TEL:` TCP:9000 原样透传与串口统一帧协议、先 Gamma 后色温分配公式、`FOCUS`/`NIGHT`/雷达联动规则、防误触手势状态机与 Web REST/SSE 契约 | **v2.0 唯一协议基准（已同步 Opus 评审修订）** | 朱鸢兄 |
 | `docs/V2.5_云端多设备与G_HUB架构冻结.md` | v2.5 云端反向 TCP 认证握手（`AUTH:`）、多设备注册表、G HUB 设备中心 API、客户端摄像头手势上报、访问密码鉴权与阿里云 Ubuntu 24.04 部署契约 | **v2.5 云端与 G HUB 冻结契约** | 朱鸢兄 |
 | `docs/WORKORDER_V25_CLOUD_BACKEND.md` | 派发给 Codex CLI 的 v2.5 云端后端、ESP32 双模拨号网关与阿里云部署套件保姆级工单 | **已实证验收合流** | 朱鸢兄 / Codex |
@@ -120,7 +121,7 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `firmware/f407_micropython/main.py` | v1.0 STM32F407 MicroPython 固件（存在 `NullPwm` 吞错、阻塞报警等缺陷） | **历史原型（将被 HAL 库替代）** | Codex |
 | `firmware/f407_micropython/README.md` | v1.0 F407 MicroPython 上传和 `L/B/A` 协议说明 | 历史原型文档 | - |
-| `firmware/esp32_micropython/main.py` | v2.0 ESP32 TCP:9000 与 UART 原样透传网关 | **应用层已重构，待实体联调** | Codex |
+| `firmware/esp32_micropython/main.py` | v2.5 ESP32 双模（阿里云反向 TCP:9000 + 局域网 TCP:9000）与 UART 原样透传网关 | **v2.5 已修复 `recv()` None 边界与波特率配置，待实体联调** | Codex |
 | `firmware/esp32_micropython/config.example.py` | ESP32 Wi-Fi 账号密码及 UART/GPS 引脚模板 | 模板文件 | Codex |
 | `firmware/esp32_micropython/README.md` | ESP32 MicroPython v2.0 上传、引脚与网关接口说明 | 待实体联调 | Codex |
 | `firmware/openmv/main.py` / `README.md` | OpenMV 帧差入侵节点示例脚本与说明 | 预留扩展（暂不接入 P0） | 只读参考 |
@@ -132,8 +133,8 @@ SmartLamp/
 | :--- | :--- | :--- | :--- |
 | `config/smartlamp_config.example.json` | 本地配置示例（ESP32 URL、报警冷却、PushPlus/Server酱密钥字段） | 模板有效 | Codex / DSH |
 | `config/README.md` | 本地配置文件与环境变量优先级说明 | 有效 | - |
-| `hardware/3d_viewer/index.html`、`style.css`、`app.js`、`cad_entity_bridge.js`、`vendor/STLLoader.js`、`models/` | **v2.5 实体 CAD STL 装配 + 云端实时同步 3D 拆解页**（加载 OpenSCAD 1:1 真实 STL 实体外壳、48 根逐针接线导航、预留嘉立创 3D PCB 热替换槽位、与云端台灯实时双向联动） | **v2.5 现行装机图谱** | 朱鸢兄 |
-| `hardware/openscad/smartlamp_v2_enclosure.scad`、`export_stl.ps1`、`stl/*.stl` | **v2.0 分件可 3D 打印参数化实体外壳模型**（默认 `146×116×40mm` 集成 PCB 紧凑版，可切换 `210×150×58mm` 散装版；拆分为底座下壳/免支撑顶盖/2020 铝臂加强法兰 3 个闭合 STL） | **v2.0 现行实体模型** | 朱鸢兄 / 队友 A |
+| `hardware/3d_viewer/index.html`、`style.css`、`app.js`、`cad_entity_bridge.js`、`vendor/STLLoader.js`、`models/` | **v2.5 实体 CAD STL 装配 + 云端实时同步 3D 拆解页**（加载 OpenSCAD 1:1 真实 STL 实体外壳、51 根逐针接线导航、预留嘉立创 3D PCB 热替换槽位、与云端台灯实时双向联动） | **v2.5 现行装机图谱** | 朱鸢兄 |
+| `hardware/openscad/smartlamp_v2_enclosure.scad`、`export_stl.ps1`、`stl/*.stl` | **v2.5 零穿模重构分件 3D 打印外壳模型**（默认 `174×136×62mm` 适配 `150×110mm` PCB + `13mm` 架空配重槽 + 参数化 USB-C 沉台，可切换 `210×150×62mm` 散装版） | **v2.5 重构版** | 朱鸢兄 / 队友 A |
 | `hardware/openscad/README.md` | OpenSCAD 分件参数说明、一键导出脚本与嘉立创树脂/尼龙 3D 打印工艺指南 | **v2.0 现行文档** | 朱鸢兄 |
 | `scripts/check_project.py` | 检查冻结文档/backend/前端 JS、编译 app/backend 并枚举串口 | **v2.5 已更新** | DSH / Codex |
 | `scripts/virtual_lamp_client.py` | **v2.5 虚拟实体台灯 TCP 客户端**：硬件未到货前主动拨号云端 `TCP:9000` 模拟 ESP32+STM32 全链路 `AUTH`/`CMD`/`ACK`/`TEL` 闭环 | **v2.5 新增** | `backend`（Codex） |
@@ -141,16 +142,17 @@ SmartLamp/
 | `tests/test_pid_sim.py` | PID 死区、扰动收敛、PWM 分配与事件时钟测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_gesture_engine.py` | 合成 21 点分类、保持阈值、松手清零、捏合限频测试 | **全套测试之一** | `backend`（Codex） |
 | `tests/test_api_and_config.py` | 状态契约、局部更新、密钥脱敏、报警、抓拍、仿真及 SSE 测试 | **全套测试之一** | `backend`（Codex） |
-| `tests/test_device_protocol.py`、`tests/test_serial_config.py` | v2 TCP:9000 长连接/熔断、串口 `seq` 应答校验、异步队列合并与串口枚举识别测试 | **50 项 Python 单测全绿** | `backend`（Codex） / 朱鸢兄 |
+| `tests/test_device_protocol.py`、`tests/test_serial_config.py`、`tests/test_cloud_hub.py`、`tests/test_desktop_bridge.py`、`tests/test_esp32_bridge.py` | v2/v2.5 TCP:9000 长连接/熔断、云端反向握手/配额与多设备鉴权、桌面安全代理 CSRF/XSS/换域清密/SSE、ESP32 `None`/EOF 透传边界、串口 `seq` 应答校验与异步队列合并测试 | **78 项 Python 单测 (+11 subtests) 全绿** | `backend`（Codex） / 朱鸢兄 |
 | `tests/test_f407_core.c` | STM32F407 协议、在席状态、PID 与 PWM 主机侧 C99 单元测试 | **已通过 `ziglang cc -std=c99 -Wall -Wextra -Werror` 实编全绿** | `backend`（Codex） / 朱鸢兄 |
 
 ### 7. `backups/`、`archive/` 与辅助资产区
 
 | 路径 | 功能说明 | 当前状态 | 负责角色 |
 | :--- | :--- | :--- | :--- |
-| `backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
-| `backups/SmartLamp_before_pcb_guide_upgrade_20261204.zip` | 2026-12-04 升级嘉立创 EDA 专业版 PCB 全流程实操规格书前 `docs/` 完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_pcb_guide_upgrade_20261204.zip` | 2026-12-04 升级嘉立创 EDA 专业版 PCB 全流程实操规格书前 `docs/` 完整备份（最近第 2 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
+| `backups/SmartLamp_before_audit_hardening_20261219.zip` | 2026-12-19 发审前全库魔鬼审计前端/外壳/文档加固前完整备份（最新第 1 新） | **保留（限额 2 份内）** | 自动/规范轮转 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
+| `archive/backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_opus_review_rework_20261201.zip` | 2026-12-01 Opus 深度评审收口返工前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_post_wave4_rework_20261201.zip` | 2026-12-01 第四棒后深度复核 8 处返工精修与文档同步前备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

@@ -46,7 +46,8 @@ def register_cloud_routes(app, services, json_object):
 
     @app.before_request
     def protect_api():
-        if request.path.startswith("/api/") and request.endpoint not in {"auth_status", "auth_login", "auth_logout"}:
+        protected = request.path.startswith("/api/") or request.path == "/video_feed"
+        if protected and request.endpoint not in {"auth_status", "auth_login", "auth_logout"}:
             if not authenticated():
                 return jsonify(ok=False, error="authentication required"), 401
 
@@ -72,7 +73,10 @@ def register_cloud_routes(app, services, json_object):
         return jsonify(ok=False, error="device not found"), 404
 
     def device_view(device_id):
-        return next(row for row in hub.get_snapshot()["devices"] if row["id"] == device_id)
+        device = next((row for row in hub.get_snapshot()["devices"] if row["id"] == device_id), None)
+        if device is None:
+            abort(app.make_response(missing()))
+        return device
 
     def issued(device, token, status=200):
         response = jsonify(ok=True, device=device_view(device["id"]), token=token,

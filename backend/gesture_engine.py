@@ -375,4 +375,4 @@ class CameraVisionWorker:
         if self.logger:
             self.logger(message, level)
         else:
-            getattr(logging.getLogger("smartlamp.vision"), level.lower())(message)
+            logging.getLogger("smartlamp.vision").log(getattr(logging, level, logging.INFO), message)

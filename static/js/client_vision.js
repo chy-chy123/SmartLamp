@@ -24,6 +24,7 @@
     let latestBrightness = null;
     let latestConfidence = 0;
     let mpReady = false;
+    let minConfidence = 0.7;
 
     function api() {
         return window.SmartLampUI;
@@ -53,8 +54,9 @@
 
     function classifyLandmarks(lm) {
         if (!lm || lm.length < 21) return { gesture: null, brightness: null, diag: null };
-        const palm = Math.max(dist(lm[0], lm[9]), 1e-4);
-        const thumbAngle = angleDeg(lm[2], lm[3], lm[4]);
+        const palmWidth = dist(lm[5], lm[17]);
+        const palm = Math.max(dist(lm[0], lm[9]), palmWidth * 0.5, 1e-6);
+        const thumbAngle = angleDeg(lm[1], lm[2], lm[4]);
         const idxAngle = angleDeg(lm[5], lm[6], lm[8]);
         const midAngle = angleDeg(lm[9], lm[10], lm[12]);
         const ringAngle = angleDeg(lm[13], lm[14], lm[16]);
@@ -71,12 +73,16 @@
         const cy = (lm[0].y + lm[9].y) * 0.5;
         const inRoi = cx >= 0.15 && cx <= 0.85 && cy >= 0.15 && cy <= 0.85;
         const deepCurled = idxAngle < 115 && midAngle < 115 && ringAngle < 115 && pinkyAngle < 115;
+        const curled = idxAngle < 150 && midAngle < 150 && ringAngle < 150 && pinkyAngle < 150;
         const tipsTucked =
-            dist(lm[8], lm[0]) < dist(lm[6], lm[0]) * 1.05 &&
-            dist(lm[12], lm[0]) < dist(lm[10], lm[0]) * 1.05 &&
-            dist(lm[16], lm[0]) < dist(lm[14], lm[0]) * 1.05 &&
-            dist(lm[20], lm[0]) < dist(lm[18], lm[0]) * 1.05;
-        const thumbNotUp = lm[4].y >= lm[2].y - 0.03;
+            dist(lm[8], lm[0]) <= dist(lm[6], lm[0]) * 1.05 &&
+            dist(lm[12], lm[0]) <= dist(lm[10], lm[0]) * 1.05 &&
+            dist(lm[16], lm[0]) <= dist(lm[14], lm[0]) * 1.05 &&
+            dist(lm[20], lm[0]) <= dist(lm[18], lm[0]) * 1.05;
+        const thumbExtendedUp = thumbUp && lm[4].y < lm[2].y - 0.03;
+        const thumbTucked =
+            dist(lm[4], lm[5]) / palm < 0.60 ||
+            dist(lm[4], lm[6]) / palm < 0.55;
 
         const diag = {
             thumbAngle: Math.round(thumbAngle),
@@ -89,33 +95,32 @@
             deepCurled
         };
 
-        // 1. 优先识别标准紧握拳 SOS（防止握拳过程中被误判成捏合调光）
-        if (inRoi && deepCurled && tipsTucked && thumbNotUp) {
+        // 1. 优先识别标准紧握拳 SOS（严格对齐后端与 V2 冻结规范：含拇指扣侧防误报）
+        if (inRoi && !thumbExtendedUp && deepCurled && tipsTucked && thumbTucked) {
             return { gesture: "fist_sos", brightness: null, diag };
         }
 
-        // 2. 五指张开
+        // 2. 双指捏合无级调光（严格对齐后端：pinchRatio <= 0.5 且中指伸直 > 145°）
+        if (pinchRatio <= 0.5 && midAngle > 145) {
+            const norm = Math.max(0, Math.min(1, (pinchRatio - 0.05) / 0.45));
+            const bright = Math.max(5, Math.min(100, Math.round(5 + norm * 95)));
+            return { gesture: "pinch_dim", brightness: bright, diag };
+        }
+
+        // 3. V 字手势（以腕部 lm[0] 为顶点的食指/中指张角 > 18°）
+        const vSpread = angleDeg(lm[8], lm[0], lm[12]);
+        if (idxUp && midUp && ringAngle < 150 && pinkyAngle < 150 && vSpread > 18) {
+            return { gesture: "victory", brightness: null, diag };
+        }
+
+        // 4. 五指张开
         if (thumbUp && idxUp && midUp && ringUp && pinkyUp) {
             return { gesture: "open_palm", brightness: null, diag };
         }
 
-        // 3. V 字手势
-        const vSpread = angleDeg(lm[8], lm[5], lm[12]);
-        if (idxUp && midUp && !ringUp && !pinkyUp && vSpread > 18) {
-            return { gesture: "victory", brightness: null, diag };
-        }
-
-        // 4. 竖大拇指
-        const fourCurled = idxAngle < 125 && midAngle < 125 && ringAngle < 125 && pinkyAngle < 125;
-        if (thumbUp && fourCurled && lm[4].y < lm[2].y - 0.05) {
+        // 5. 竖大拇指
+        if (thumbExtendedUp && curled) {
             return { gesture: "thumb_up", brightness: null, diag };
-        }
-
-        // 5. 双指捏合无级调光（食指未深握，拇指食指在捏合区间）
-        if (pinchRatio < 0.72 && !(midUp && ringUp && pinkyUp) && idxAngle > 115) {
-            const norm = Math.max(0, Math.min(1, (pinchRatio - 0.14) / 0.58));
-            const bright = Math.round(5 + norm * 95);
-            return { gesture: "pinch_dim", brightness: bright, diag };
         }
 
         return { gesture: null, brightness: null, diag };
@@ -208,6 +213,24 @@
         });
     }
 
+    function setMinConfidence(value) {
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) return;
+        const clamped = Math.max(0.3, Math.min(0.95, Number(parsed.toFixed(2))));
+        if (clamped === minConfidence) return;
+        minConfidence = clamped;
+        if (hands && mpReady) {
+            try {
+                hands.setOptions({
+                    minDetectionConfidence: minConfidence,
+                    minTrackingConfidence: Math.max(0.3, Number((minConfidence - 0.1).toFixed(2)))
+                });
+            } catch (err) {
+                console.warn("[SmartLamp] MediaPipe setOptions failed:", err);
+            }
+        }
+    }
+
     async function ensureMediaPipe() {
         if (mpReady && hands) return true;
         try {
@@ -221,8 +244,8 @@
             hands.setOptions({
                 maxNumHands: 1,
                 modelComplexity: 0,
-                minDetectionConfidence: 0.7,
-                minTrackingConfidence: 0.6
+                minDetectionConfidence: minConfidence,
+                minTrackingConfidence: Math.max(0.3, Number((minConfidence - 0.1).toFixed(2)))
             });
             hands.onResults((results) => {
                 const lm = results?.multiHandLandmarks?.[0] || null;
@@ -273,7 +296,9 @@
                 }
             }
             if (res.state) api().render(res.state);
-        } catch (_) {}
+        } catch (err) {
+            console.warn("[SmartLamp] client_gesture report failed:", err);
+        }
     }
 
     async function frameLoop() {
@@ -290,7 +315,9 @@
             busyFrame = true;
             try {
                 await hands.send({ image: video });
-            } catch (_) {}
+            } catch (err) {
+                console.warn("[SmartLamp] MediaPipe frame inference failed:", err);
+            }
             busyFrame = false;
         }
         reportGestureTick();
@@ -474,7 +501,9 @@
         try {
             const res = await api().post("/api/vision/client_gesture", resetPayload);
             if (res.state) api().render(res.state);
-        } catch (_) {}
+        } catch (err) {
+            console.warn("[SmartLamp] stopCamera reset failed:", err);
+        }
         api().toast("已关闭本机摄像头");
     }
 
@@ -619,6 +648,7 @@
         isActive: () => active,
         startCamera,
         stopCamera,
-        captureSnapshotBase64
+        captureSnapshotBase64,
+        setMinConfidence
     };
 })();

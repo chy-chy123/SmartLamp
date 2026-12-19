@@ -8,17 +8,21 @@
 from __future__ import annotations
 
 import argparse
-from http.client import HTTPConnection, HTTPSConnection
+import hmac
+import html
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 
 APP_TITLE = "SmartLamp Hub · 智能护眼台灯控制中心"
@@ -32,21 +36,43 @@ def config_file_path() -> Path:
 
 
 def load_desktop_config() -> dict:
-    path = config_file_path()
-    if path.exists():
-        try:
+    try:
+        path = config_file_path()
+        if path.exists():
             data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-        except (OSError, json.JSONDecodeError):
-            pass
+            if not isinstance(data, dict) or not all(
+                    isinstance(data.get(key, ""), str) for key in ("server_url", "access_password")):
+                raise ValueError("Invalid desktop settings")
+            return data
+    except (OSError, ValueError) as exc:
+        print(f"Warning: failed to read desktop settings: {exc}", file=sys.stderr)
     return {"server_url": "", "access_password": ""}
+
+
+def server_origin(url: str, local_port: int | None = None) -> tuple[str, str, int]:
+    if not isinstance(url, str) or any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in url):
+        raise ValueError("Invalid server URL")
+    url.encode("utf-8")  # Reject unpaired surrogates before writing JSON to disk.
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    if (parsed.scheme not in {"http", "https"} or not host or parsed.username is not None
+            or parsed.netloc.endswith(":") or parsed.port == 0 or parsed.query or parsed.fragment):
+        raise ValueError("Invalid server URL")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if any(ch in host for ch in '<>"%'):
+        raise ValueError("Invalid server hostname")
+    if port == local_port:
+        # Include IPv4 shorthand, IPv6 and host aliases resolving to loopback.
+        for *_, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+            ip = address[0].removeprefix("::ffff:")
+            if ip.startswith("127.") or ip in {"0.0.0.0", "::", "::1"}:
+                raise ValueError("Server URL points to the desktop proxy")
+    return parsed.scheme, host, port
 
 
 def save_desktop_config(server_url: str, access_password: str = "") -> dict:
     cleaned = server_url.strip().rstrip("/")
-    if cleaned and not cleaned.startswith(("http://", "https://")):
-        cleaned = "http://" + cleaned
+    server_origin(cleaned)
     data = {"server_url": cleaned, "access_password": access_password}
     config_file_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return data
@@ -84,10 +110,11 @@ SETUP_HTML = """<!DOCTYPE html>
     <h1>连接到你的 SmartLamp 后端</h1>
     <p>填写阿里云服务器公网地址（如 <code>http://47.93.90.247</code>）或本地 <code>http://127.0.0.1:5000</code>。桌面端已内置安全代理桥，可直接解锁电脑摄像头手势识别。</p>
     <form id="f">
+      <input type="hidden" name="csrf_token" value="__CSRF_TOKEN__" />
       <label for="url">服务器地址</label>
       <input id="url" name="server_url" required placeholder="例如 http://47.93.90.247 或 http://127.0.0.1:5000" value="__SERVER_URL__" />
       <label for="pwd">访问口令（可选，若服务器启用了密码保护可填）</label>
-      <input id="pwd" name="access_password" type="password" placeholder="留空则在进入网页后再输入" value="__ACCESS_PASSWORD__" />
+      <input id="pwd" name="access_password" type="password" placeholder="同一服务器留空保留口令，切换服务器请重新输入" autocomplete="new-password" />
       <div id="err" class="err"></div>
       <button type="submit">保存并启动 SmartLamp Hub</button>
     </form>
@@ -102,6 +129,7 @@ document.getElementById('f').addEventListener('submit', async (e) => {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
+      csrf_token: e.target.elements.csrf_token.value,
       server_url: document.getElementById('url').value,
       access_password: document.getElementById('pwd').value
     })
@@ -133,11 +161,13 @@ def load_bundled_default_server() -> str:
         if path.is_file():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                url = str(data.get("server_url", "")).strip().rstrip("/")
+                if not isinstance(data, dict) or not isinstance(data.get("server_url"), str):
+                    raise ValueError("Invalid default server configuration")
+                url = data["server_url"].strip().rstrip("/")
                 if url:
                     return url
-            except (OSError, json.JSONDecodeError):
-                pass
+            except (OSError, ValueError) as exc:
+                print(f"Warning: failed to read {path}: {exc}", file=sys.stderr)
     return ""
 
 
@@ -146,14 +176,21 @@ class ProxyState:
         saved = load_desktop_config()
         default_url = load_bundled_default_server()
         self.server_url = (initial_url or saved.get("server_url") or default_url or "").strip().rstrip("/")
-        self.access_password = initial_password if initial_password else (saved.get("access_password") or "")
+        self.access_password = initial_password
+        if not initial_password and saved.get("server_url"):
+            try:
+                if server_origin(self.server_url) == server_origin(saved["server_url"]):
+                    self.access_password = saved.get("access_password", "")
+            except ValueError as exc:
+                print(f"Warning: invalid saved server: {exc}", file=sys.stderr)
+        self.csrf_token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
 
 
 def make_handler(proxy_state: ProxyState):
     hop_headers = {
         "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-        "te", "trailers", "transfer-encoding", "upgrade", "host",
+        "te", "trailer", "transfer-encoding", "upgrade", "host",
     }
 
     class DesktopBridgeHandler(BaseHTTPRequestHandler):
@@ -166,38 +203,87 @@ def make_handler(proxy_state: ProxyState):
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
         def _handle_setup_page(self):
             with proxy_state.lock:
-                html = (
-                    SETUP_HTML
-                    .replace("__SERVER_URL__", proxy_state.server_url.replace('"', "&quot;"))
-                    .replace("__ACCESS_PASSWORD__", proxy_state.access_password.replace('"', "&quot;"))
-                ).encode("utf-8")
+                page = (SETUP_HTML
+                        .replace("__CSRF_TOKEN__", html.escape(proxy_state.csrf_token, quote=True))
+                        .replace("__SERVER_URL__", html.escape(proxy_state.server_url, quote=True)))
+            raw = page.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(html)
+            self.wfile.write(raw)
+
+        def _local_request(self):
+            port = self.server.server_port
+            allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            hosts = self.headers.get_all("Host", [])
+            origins = self.headers.get_all("Origin", [])
+            return (len(hosts) == 1 and hosts[0] in allowed and
+                    (not origins or (len(origins) == 1 and origins[0] in {f"http://{h}" for h in allowed})))
 
         def _handle_save(self):
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            url = str(body.get("server_url", "")).strip()
-            pwd = str(body.get("access_password", ""))
-            if not url:
-                self._send_json(400, {"ok": False, "error": "服务器地址不能为空"})
-                return
-            saved = save_desktop_config(url, pwd)
+            self.close_connection = True
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 16384 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError("Invalid body length")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError("Expected JSON object")
+            except (ValueError, RecursionError):
+                return self._send_json(400, {"ok": False, "error": "无效的 JSON 请求"})
+
+            token = body.get("csrf_token")
+            url = body.get("server_url")
+            pwd = body.get("access_password", "")
             with proxy_state.lock:
-                proxy_state.server_url = saved["server_url"]
-                proxy_state.access_password = saved["access_password"]
+                if not (isinstance(token, str) and token.isascii()
+                        and hmac.compare_digest(token, proxy_state.csrf_token)):
+                    return self._send_json(403, {"ok": False, "error": "无效的 CSRF 令牌"})
+            try:
+                origin = server_origin(url, self.server.server_port)
+                if not isinstance(pwd, str) or "\r" in pwd or "\n" in pwd:
+                    raise ValueError("Invalid password")
+                pwd.encode("utf-8")
+            except (ValueError, OSError):
+                return self._send_json(400, {"ok": False, "error": "服务器地址或口令无效"})
+
+            try:
+                with proxy_state.lock:
+                    # A concurrent save may have consumed this token during resolution.
+                    if not hmac.compare_digest(token, proxy_state.csrf_token):
+                        return self._send_json(403, {"ok": False, "error": "配置页面已过期"})
+                    if proxy_state.server_url and not pwd and proxy_state.access_password:
+                        try:
+                            previous_origin = server_origin(proxy_state.server_url)
+                        except ValueError:
+                            print("Warning: invalid previous server URL; discarding password", file=sys.stderr)
+                            previous_origin = None
+                        if origin == previous_origin:
+                            pwd = proxy_state.access_password
+                    saved = save_desktop_config(url, pwd)
+                    proxy_state.server_url = saved["server_url"]
+                    proxy_state.access_password = saved["access_password"]
+                    proxy_state.csrf_token = secrets.token_urlsafe(24)
+            except (OSError, ValueError) as exc:
+                print(f"Warning: failed to save desktop settings: {exc}", file=sys.stderr)
+                return self._send_json(500, {"ok": False, "error": "保存配置失败"})
             self._send_json(200, {"ok": True, "server_url": saved["server_url"]})
 
         def _proxy(self):
+            if not self._local_request():
+                self.close_connection = True
+                return self._send_json(403, {"ok": False, "error": "请求来源无效"})
             if self.path.startswith("/_desktop/setup"):
                 return self._handle_setup_page()
             if self.path == "/_desktop/save" and self.command == "POST":
@@ -214,62 +300,63 @@ def make_handler(proxy_state: ProxyState):
                 self.end_headers()
                 return
 
-            parsed = urlsplit(target_base)
-            is_https = parsed.scheme == "https"
-            host = parsed.hostname
-            port = parsed.port or (443 if is_https else 80)
+            try:
+                scheme, host, port = server_origin(target_base, self.server.server_port)
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError("Invalid request framing")
+            except (OSError, ValueError):
+                self.close_connection = True
+                return self._send_json(400, {"ok": False, "error": "服务器地址或请求长度无效"})
             is_sse = self.path.startswith("/api/stream")
-
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            req_body = self.rfile.read(length) if length > 0 else None
+            req_body = self.rfile.read(length) if length else None
 
             out_headers = {}
             for key, value in self.headers.items():
                 if key.lower() not in hop_headers:
                     out_headers[key] = value
-            out_headers["Host"] = parsed.netloc
+            out_headers["Host"] = urlsplit(target_base).netloc
             if access_pwd and "X-SmartLamp-Password" not in out_headers:
                 out_headers["X-SmartLamp-Password"] = access_pwd
 
-            conn_cls = HTTPSConnection if is_https else HTTPConnection
+            conn_cls = HTTPSConnection if scheme == "https" else HTTPConnection
             conn = conn_cls(host, port, timeout=60 if is_sse else 12)
+            started = False
             try:
                 conn.request(self.command, self.path, body=req_body, headers=out_headers)
                 resp = conn.getresponse()
+                is_sse = resp.headers.get_content_type() == "text/event-stream"
                 self.send_response(resp.status, resp.reason)
                 for key, value in resp.getheaders():
-                    if key.lower() not in hop_headers:
+                    if key.lower() not in hop_headers and not (resp.chunked and key.lower() == "content-length"):
                         self.send_header(key, value)
-                if is_sse:
+                if is_sse and resp.getheader("Cache-Control") is None:
                     self.send_header("Cache-Control", "no-cache")
+                if is_sse or resp.chunked or resp.getheader("Content-Length") is None:
                     self.send_header("Connection", "close")
+                    self.close_connection = True
+                started = True
                 self.end_headers()
-
-                if is_sse:
-                    while True:
-                        chunk = resp.read(512)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
+                while True:
+                    chunk = resp.read1(512) if is_sse else resp.read(16384)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    if is_sse:
                         self.wfile.flush()
-                else:
-                    while True:
-                        chunk = resp.read(16384)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                    self.wfile.flush()
-            except (OSError, BrokenPipeError, ConnectionResetError) as exc:
-                if not is_sse:
-                    msg = f"<h3>无法连接到服务器 {target_base}</h3><p>{exc}</p><p><a href='/_desktop/setup'>重新配置服务器地址</a></p>".encode("utf-8")
-                    try:
-                        self.send_response(502)
-                        self.send_header("Content-Type", "text/html; charset=utf-8")
-                        self.send_header("Content-Length", str(len(msg)))
-                        self.end_headers()
-                        self.wfile.write(msg)
-                    except OSError:
-                        pass
+            except (OSError, HTTPException, ValueError) as exc:
+                self.close_connection = True
+                if started:
+                    print(f"Warning: proxy stream interrupted: {type(exc).__name__}", file=sys.stderr)
+                    return
+                msg = (f"<h3>服务器连接失败：{html.escape(target_base, quote=True)}</h3>"
+                       f"<p>{html.escape(str(exc), quote=True)}</p>"
+                       "<p><a href='/_desktop/setup'>重新配置服务器地址</a></p>").encode("utf-8")
+                self.send_response(502)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
             finally:
                 conn.close()
 
@@ -306,10 +393,12 @@ def ensure_camera_permission(profile_dir: Path, port: int) -> None:
     if prefs_path.is_file():
         try:
             loaded = json.loads(prefs_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                prefs = loaded
-        except (OSError, json.JSONDecodeError):
-            prefs = {}
+            if not isinstance(loaded, dict):
+                raise ValueError("Invalid browser preferences")
+            prefs = loaded
+        except (OSError, ValueError) as exc:
+            print(f"Warning: failed to read browser preferences: {exc}", file=sys.stderr)
+            return
     exceptions = (
         prefs.setdefault("profile", {})
         .setdefault("content_settings", {})
@@ -342,8 +431,8 @@ def launch_ui(local_url: str, port: int) -> None:
         webview.create_window(APP_TITLE, local_url, width=1440, height=900, min_size=(1024, 680))
         webview.start(gui="edgechromium")
         return
-    except ImportError:
-        pass
+    except ImportError as exc:
+        print(f"Warning: webview unavailable, trying browser: {exc}", file=sys.stderr)
 
     browser = find_chromium_app_browser()
     if browser:
@@ -364,7 +453,7 @@ def launch_ui(local_url: str, port: int) -> None:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        pass
+        return
 
 
 def main():

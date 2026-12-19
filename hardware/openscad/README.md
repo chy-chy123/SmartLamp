@@ -5,16 +5,16 @@
 ## 一、支持一键切换两种外壳规格
 
 在 [smartlamp_v2_enclosure.scad](smartlamp_v2_enclosure.scad) 顶部修改 `BUILD_VARIANT`：
-- `BUILD_VARIANT = "pcb_compact"`（**默认，终极紧凑版**）：外径 **`146 × 116 × 40 mm`**，完美内置 `130 × 100 mm` 嘉立创底层集成转接 PCB，体积比散装面包板方案缩小近一半！
-- `BUILD_VARIANT = "breadboard_proto"`（首版散装过渡版）：外径 **`210 × 150 × 58 mm`**，适配杜邦线 + 170 孔迷你分线面包板。
+- `BUILD_VARIANT = "pcb_compact"`（**默认，零穿模紧凑版**）：外径 **`174 × 136 × 62 mm`**，完整容纳 `150 × 110 mm` 嘉立创底层集成转接 PCB（含 `69.9×60.8mm` 天空星双排母叠高、13mm 架空配重槽与 12mm 前壁雷达纵深）！
+- `BUILD_VARIANT = "breadboard_proto"`（首版散装过渡版）：外径 **`210 × 150 × 62 mm`**，适配杜邦线 + 170 孔迷你分线面包板（已自动隐藏 PCB 定位支撑柱）。
 
 ## 二、三个独立可打印分件（零支撑 / 零穿模）
 
 | 分件名 (`EXPORT_PART`) | 导出的 STL 文件 | 核心机械特征 |
 | :--- | :--- | :--- |
-| `base_bottom` | `stl/smartlamp_v2_pcb_compact_base_bottom.stl` | 圆角下壳体 + 底部 4 个硅胶脚垫定位槽 + 4 颗 M3 热熔螺母角柱 + 4 颗 130×100mm PCB 架空支撑柱 + 前壁局部减薄 1.8mm 的 LD2410C 雷达竖插卡槽 + 左 USB-C 窗 + 右 Ø12.2mm DC 口 + 后部配重限位筋 + 散热格栅 |
-| `top_lid` | `stl/smartlamp_v2_pcb_compact_top_lid.stl` | 已自动翻转正面贴床免支撑打印！含内嵌止口唇边 + 四角 M3 沉头孔 + OLED 视窗与背面 4×M2 螺柱 + BH1750 采光圆窗 + EC11 Ø7.4mm 穿孔 + 状态 LED 孔 + 7 孔蜂窝蜂鸣声孔 + 后部 2020 法兰加强筋与过线孔 |
-| `arm_collar` | `stl/smartlamp_v2_pcb_compact_arm_collar.stl` | 2020 铝型材高强度领口法兰座：4 颗 M5 螺丝与顶盖对锁 + 左右两侧 M5 顶丝死锁 2020 下臂防晃防拔出 |
+| `base_bottom` | `stl/smartlamp_v2_pcb_compact_base_bottom.stl` | 圆角下壳体 + 底部 4 个硅胶脚垫定位槽 + 4 颗 M3 热熔螺母角柱 + 4 颗 150×110mm PCB 13mm 架空支撑柱 + 前壁局部减薄 1.8mm 的 LD2410C 雷达竖插卡槽 + 左 USB-C 参数化高窗及外沉台 + 右 Ø12.2mm DC 口 + 后部 32mm 宽 500g 配重槽 + 散热格栅 |
+| `top_lid` | `stl/smartlamp_v2_pcb_compact_top_lid.stl` | 已自动翻转正面贴床免支撑打印！含内嵌止口唇边 + 四角 M3 沉头孔 + OLED 视窗与背面 4×M2 螺柱 + BH1750 采光圆窗及限位挡筋 + EC11 Ø7.4mm 穿孔 + Ø6.2mm 金属状态指示灯孔 + 7 孔蜂窝蜂鸣声孔及挡筋 + 后部 2020 法兰加强筋与过线孔 |
+| `arm_collar` | `stl/smartlamp_v2_pcb_compact_arm_collar.stl` | 2020 铝型材高强度领口法兰座：4 颗 **M5×20** 螺丝与顶盖对锁 + 左右两侧 M5 顶丝死锁 2020 下臂防晃防拔出 |
 
 ## 三、一键导出 STL（直接发嘉立创 3D 打印）
 

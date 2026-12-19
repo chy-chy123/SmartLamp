@@ -14,6 +14,7 @@
   const loader = new THREE.STLLoader();
   const params = new URLSearchParams(window.location.search);
   const preset = params.get("preset") || "pcb_compact";
+  const requestedDeviceId = (params.get("device_id") || "").trim();
 
   const cadGroup = new THREE.Group();
   cadGroup.name = "SmartLampRealCAD";
@@ -181,6 +182,11 @@
     if (!cloudSyncEnabled || sendingControl) return;
     try {
       const res = await fetch("/api/state");
+      if (res.status === 401) {
+        const btnSync = document.getElementById("btnCloudSync");
+        if (btnSync) btnSync.textContent = "🔒 请先回首页解锁";
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
       if (!data || !data.lamp) return;
@@ -212,19 +218,26 @@
         const online = data.links && !data.links.demo_mode;
         btnSync.textContent = online ? `☁ 已联动 · ${data.active_device_id}` : "☁ 联动云端状态";
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn("[SmartLamp3D] syncFromCloud failed:", err);
+    }
   }
 
   async function pushToCloud(payload) {
     if (!cloudSyncEnabled) return;
     sendingControl = true;
     try {
-      await fetch("/api/lamp", {
+      const res = await fetch("/api/lamp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-    } catch (_) {
+      if (res.status === 401) {
+        const btnSync = document.getElementById("btnCloudSync");
+        if (btnSync) btnSync.textContent = "🔒 请先回首页解锁";
+      }
+    } catch (err) {
+      console.warn("[SmartLamp3D] pushToCloud failed:", err);
     } finally {
       window.setTimeout(() => {
         sendingControl = false;
@@ -264,8 +277,17 @@
   bindUi();
   loadAllRealStl();
   if (cloudSyncEnabled) {
-    syncFromCloud();
-    syncTimer = window.setInterval(syncFromCloud, 1200);
+    (async () => {
+      if (requestedDeviceId) {
+        try {
+          await fetch(`/api/devices/${encodeURIComponent(requestedDeviceId)}/select`, { method: "POST" });
+        } catch (err) {
+          console.warn("[SmartLamp3D] select requested device failed:", err);
+        }
+      }
+      await syncFromCloud();
+      syncTimer = window.setInterval(syncFromCloud, 1200);
+    })();
   }
   window.addEventListener("pagehide", () => {
     if (syncTimer) window.clearInterval(syncTimer);

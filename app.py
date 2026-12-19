@@ -117,33 +117,33 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         hub.update_security(last_snapshot_url=url)
         return url
 
-    def trigger_alarm(reason: str, *, async_notify: bool = False) -> dict | None:
+    def submit_notification(title: str, content: str, pending: dict) -> None:
+        hub.update_security(last_notification=pending.copy())
+        future = notify_worker.submit(security.dispatch_notification, title, content)
+
+        def completed(task):
+            error = task.exception()
+            if error is not None:
+                hub.add_log(f"Background alarm notification failed: {type(error).__name__}", "ERROR")
+                result = dict(pending, mode="failed", message=type(error).__name__)
+                security.last_notification = result
+            else:
+                result = task.result()
+            hub.update_security(last_notification=result)
+
+        future.add_done_callback(completed)
+
+    def trigger_alarm(reason: str, *, queued: bool = False) -> dict:
         simulator.set_alarm(True)
         frame = builder.build_alarm(True)
-        if async_notify:
+        if queued:
             device.enqueue_command(frame)
         else:
             device.send_command(frame)
         if device.snapshot()["demo_mode"]:
             hub.apply_telemetry(simulator.telemetry())
         hub.update_security(intrusion_state="alarm")
-        snapshot_url = save_snapshot()
-
-        def notify():
-            result = security.trigger_alert(reason, snapshot_url=snapshot_url)
-            hub.update_security(last_notification=security.last_notification)
-            return result
-
-        if async_notify:
-            future = notify_worker.submit(notify)
-
-            def report_failure(completed):
-                if completed.exception() is not None:
-                    hub.add_log("Background alarm notification failed.", "ERROR")
-
-            future.add_done_callback(report_failure)
-            return None
-        return notify()
+        return security.trigger_alert(reason, snapshot_url=save_snapshot(), submit=submit_notification)
 
     def dispatch_gesture(gesture: str, *, queued=False) -> str:
         state = hub.get_snapshot()
@@ -162,7 +162,7 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
             cct = {3000: 4500, 4500: 6000, 6000: 3000}.get(state["lamp"]["cct"], 3000)
             updates, label = {"cct": cct}, "切换色温"
         elif action == "trigger_alarm":
-            trigger_alarm("长持握拳 SOS", async_notify=queued)
+            trigger_alarm("长持握拳 SOS", queued=queued)
             hub.update_vision(last_action="触发紧急报警")
             hub.add_log(f"Gesture {gesture} -> 触发紧急报警")
             return "触发紧急报警"
@@ -195,7 +195,7 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         intrusion_state = security.detect_motion(image, presence)
         hub.update_security(intrusion_state=intrusion_state)
         if intrusion_state == "intrusion" and previous_state != "intrusion":
-            trigger_alarm("布防模式下检测到持续运动", async_notify=True)
+            trigger_alarm("布防模式下检测到持续运动", queued=True)
 
     camera_enabled = os.getenv("SMARTLAMP_DISABLE_CAMERA") != "1" and (enable_camera is None or bool(enable_camera))
     hub.server_mode = "cloud" if hub.cloud_gateway or not camera_enabled else "local"
@@ -259,7 +259,7 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
         nonlocal client_gestures, last_client_frame, client_context
         with client_lock:
             now = time.monotonic()
-            context = (hub.active_device_id, store.load()["interaction_mode"])
+            context = hub.gesture_context()
             if last_client_frame is None or now - last_client_frame > 0.30 or context != client_context:
                 client_gestures = GestureStateMachine()
             result = handle_simulated_gesture(payload, client_gestures, now=now)
@@ -276,10 +276,8 @@ def create_app(enable_camera=None, *, cloud_tcp_port=None, devices_path=None):
     return flask_app
 
 
-app = create_app()
-
-
 def main():
+    app = create_app()
     app.extensions["smartlamp"]["hub"].start()
     app.run(host=os.getenv("SMARTLAMP_HOST", "127.0.0.1"), port=int(os.getenv("SMARTLAMP_PORT", "5000")), debug=False, use_reloader=False, threaded=True)
 

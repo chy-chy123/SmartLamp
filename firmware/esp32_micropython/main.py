@@ -81,8 +81,8 @@ def dial_cloud():
 
 
 def serve():
-    uart = UART(config.F407_UART_ID, baudrate=115200, tx=config.F407_UART_TX,
-                rx=config.F407_UART_RX, timeout=0)
+    uart = UART(config.F407_UART_ID, baudrate=getattr(config, "F407_BAUDRATE", 115200),
+                tx=config.F407_UART_TX, rx=config.F407_UART_RX, timeout=0)
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     server = client = None
@@ -137,7 +137,9 @@ def serve():
                     if exc.args[0] not in RETRY_IO:
                         raise
                 else:
-                    if not data:
+                    if data is None:
+                        pass  # Nonblocking idle; still drain UART below.
+                    elif data == b"":
                         close_socket(client)
                         client = None
                     else:

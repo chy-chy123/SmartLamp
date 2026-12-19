@@ -13,7 +13,7 @@ from urllib import request as urlrequest
 import cv2
 import numpy as np
 
-from .config_store import ConfigStore
+from .config_store import ConfigStore, validate_notification_key
 
 
 class SecurityManager:
@@ -116,6 +116,7 @@ class SecurityManager:
         config = self.config_store.load()
         provider = config["notification_provider"]
         token = config["serverchan_key"] if provider == "serverchan" else config["pushplus_token"]
+        validate_notification_key(token)
         if not token:
             result = {
                 "sent": False,
@@ -164,7 +165,8 @@ class SecurityManager:
         self.last_notification = result
         return result
 
-    def trigger_alert(self, reason: str, snapshot_url: str | None = None, force: bool = False) -> dict:
+    def trigger_alert(self, reason: str, snapshot_url: str | None = None, force: bool = False,
+                      *, submit: Callable[[str, str, dict], None] | None = None) -> dict:
         config = self.config_store.load()
         now = self.clock()
         cooldown = config["alert_cooldown_seconds"]
@@ -175,10 +177,21 @@ class SecurityManager:
                 self._log("Alert suppressed by cooldown.", "WARN")
                 return {"ok": False, "cooldown": True, "notification": self.last_notification}
             self._last_alert_at = now
-        result = self.dispatch_notification(
-            "SmartLamp 安防报警",
-            f"{reason}\n时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n截图：{self.last_snapshot_url or '无'}",
-        )
+            snapshot = self.last_snapshot_url
+            if submit is not None:
+                provider = config["notification_provider"]
+                key = "serverchan_key" if provider == "serverchan" else "pushplus_token"
+                pending = {"sent": False, "mode": "live" if config[key] else "simulated",
+                           "provider": provider, "message": "通知已排队"}
+                self.last_notification = pending
+
+        title = "SmartLamp 安防报警"
+        content = f"{reason}\n时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n截图：{snapshot or '无'}"
+        if submit is None:
+            result = self.dispatch_notification(title, content)
+        else:
+            submit(title, content, pending)
+            result = pending
         return {"ok": True, "cooldown": False, "notification": result}
 
     def _log(self, message: str, level: str) -> None:

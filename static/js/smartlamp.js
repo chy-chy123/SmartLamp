@@ -14,7 +14,7 @@
     };
 
     const SCENES = {
-        focus: { mode: "FOCUS", cct: 5200, brightness: 85 },
+        focus: { mode: "FOCUS" },
         auto_eye: { mode: "AUTO", target_lux: 500 },
         reading: { mode: "MANUAL", cct: 3800, brightness: 68 },
         night: { mode: "NIGHT", cct: 2700, brightness: 18 }
@@ -211,8 +211,10 @@
             if (!lamp.power) {
                 $("#metricPwmSplit").textContent = "0% / 0%";
             } else {
-                const cool = lamp.brightness * (lamp.cct - 2700) / 3800;
-                const warm = lamp.brightness - cool;
+                const total = 100 * Math.pow(Math.max(0, Math.min(100, Number(lamp.brightness))) / 100, 2.2);
+                const coolRatio = Math.max(0, Math.min(1, (Number(lamp.cct) - 2700) / 3800));
+                const cool = total * coolRatio;
+                const warm = total - cool;
                 $("#metricPwmSplit").textContent = `${Math.round(warm)}% / ${Math.round(cool)}%`;
             }
         }
@@ -228,8 +230,9 @@
         if (cctSlider && !isSliderProtected("cctSlider")) cctSlider.value = lamp.cct;
         if (targetSlider && !isSliderProtected("targetLuxSlider")) targetSlider.value = lamp.target_lux;
 
-        if ($("#autoLuxToggle")) $("#autoLuxToggle").checked = lamp.mode === "AUTO";
-        if ($("#targetLuxGroup")) $("#targetLuxGroup").classList.toggle("is-dimmed", lamp.mode !== "AUTO");
+        const pidActive = lamp.mode === "AUTO" || lamp.mode === "FOCUS";
+        if ($("#autoLuxToggle")) $("#autoLuxToggle").checked = pidActive;
+        if ($("#targetLuxGroup")) $("#targetLuxGroup").classList.toggle("is-dimmed", !pidActive);
 
         const pill = $("#pidErrorPill");
         if (pill) {
@@ -302,6 +305,10 @@
             const active = card.dataset.simGesture === vision.detected_gesture || card === simulatedGestureCard;
             card.classList.toggle("active", active);
         });
+
+        if (vision.min_confidence !== undefined && window.SmartLampClientVision?.setMinConfidence) {
+            window.SmartLampClientVision.setMinConfidence(vision.min_confidence);
+        }
 
         if (!groupProtected("mapping")) {
             syncMappingFields(vision.mapping);
@@ -760,7 +767,11 @@
             const result = await post("/api/config", {});
             syncSecretPlaceholders(result.config);
             syncConfigFieldsFromPublic(result.config, result.vision?.min_confidence);
-            if (!groupProtected("mapping")) {
+            if (vision.min_confidence !== undefined && window.SmartLampClientVision?.setMinConfidence) {
+            window.SmartLampClientVision.setMinConfidence(vision.min_confidence);
+        }
+
+        if (!groupProtected("mapping")) {
                 syncMappingFields(result.config.mapping);
             }
         } catch (error) {

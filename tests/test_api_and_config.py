@@ -38,10 +38,78 @@ class ApiAndConfigTests(unittest.TestCase):
         self.client = self.flask_app.test_client()
 
     def tearDown(self):
+        self.flask_app.extensions["smartlamp"]["hub"].close()
         self.device_patcher.stop()
         self.security_patcher.stop()
         self.config_patcher.stop()
         self.temp_dir.cleanup()
+
+    def test_online_arm_guard_and_demo_clock_resync(self):
+        services = self.flask_app.extensions["smartlamp"]
+        hub, device, sim = services["hub"], services["device"], services["simulator"]
+        links = device.snapshot()
+        links.update(active_transport="serial", demo_mode=False)
+        now = [10.0]
+        with patch.object(device, "snapshot", return_value=links), patch.object(
+                hub, "_monotonic", side_effect=lambda: now[0]):
+            response = self.client.post("/api/security", json={"armed": True})
+            self.assertTrue(response.json["state"]["security"]["armed"])
+            stale = dict(sim.telemetry(), armed=False)
+            hub.apply_local_telemetry(stale)
+            now[0] += 1.49
+            self.assertTrue(hub.get_snapshot()["security"]["armed"])
+            now[0] += 0.02
+            self.assertFalse(hub.get_snapshot()["security"]["armed"])
+            now[0] += 86400
+            links.update(active_transport="demo", demo_mode=True)
+            with patch.object(sim, "_step", wraps=sim._step) as step:
+                hub.get_snapshot()
+                step.assert_not_called()
+                now[0] += 0.2
+                hub.get_snapshot()
+                step.assert_called_once()
+
+    def test_alarm_does_not_wait_for_provider_and_reserves_cooldown(self):
+        self.store.save({"pushplus_token": "test-token"})
+        entered, release = threading.Event(), threading.Event()
+        security = self.flask_app.extensions["smartlamp"]["security"]
+
+        def send(*args):
+            entered.set()
+            release.wait(2)
+            return {"sent": True, "mode": "live", "provider": "pushplus", "message": "ok"}
+
+        with patch.object(security, "dispatch_notification", side_effect=send) as notify:
+            try:
+                start = time.monotonic()
+                first = self.client.post("/api/alarm", json={"active": True})
+                self.assertLess(time.monotonic() - start, 1)
+                self.assertTrue(entered.wait(1))
+                self.assertFalse(first.json["cooldown"])
+                self.assertFalse(first.json["notification"]["sent"])
+                self.assertEqual(first.json["state"]["security"]["last_notification"], first.json["notification"])
+                self.assertTrue(self.client.post("/api/alarm", json={"active": True}).json["cooldown"])
+                notify.assert_called_once()
+            finally:
+                release.set()
+
+    def test_notification_keys_are_strict_and_rejected_before_save(self):
+        for key in ("serverchan_key", "pushplus_token"):
+            for bad in ("abc", "../secret", "bad?query", "test\n", "a" * 129, 1234):
+                response = self.client.post("/api/config", json={key: bad})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(self.store.load()[key], "")
+            for good in ("x_9-", "A" * 128):
+                self.assertEqual(self.client.post("/api/config", json={key: good}).status_code, 200)
+
+    def test_config_routes_share_mode_and_client_frames_use_memory(self):
+        for route in ("/api/config", "/api/vision/config"):
+            for mode, expected in (("auto", "AUTO"), ("gesture", "MANUAL"), ("auto", "AUTO"), ("manual", "MANUAL")):
+                self.assertEqual(self.client.post(route, json={"interaction_mode": mode}).status_code, 200)
+                self.assertEqual(self.client.get("/api/state").json["lamp"]["mode"], expected)
+        with patch.object(self.store, "load", side_effect=AssertionError("unexpected disk access")):
+            response = self.client.post("/api/vision/client_gesture", json={"gesture": None, "active": False})
+            self.assertEqual(response.status_code, 200)
 
     def test_state_snapshot_matches_frozen_top_level_and_nested_fields(self):
         response = self.client.get("/api/state")

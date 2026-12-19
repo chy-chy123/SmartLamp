@@ -78,7 +78,7 @@
 
 ```text
 请严格按照 docs/V2_硬件架构与完整BOM清单.md 第三节（引脚冻结表）和 docs/V2_系统架构与协议冻结.md 第二、五节，在 `firmware/stm32f407_hal/` 下构建规范的 STM32F407 HAL 库 C 语言应用层固件工程（适配 STM32CubeMX 生成的标准结构）：
-1. 提供详细的 `CUBEMX_SETUP.md`（逐步说明时钟树、TIM2 20kHz PWM、TIM3 编码器、USART1/USART2 DMA+IDLE、I2C1 400kHz、GPIO EXTI/Output 配置）。
+1. 提供详细的 `CUBEMX_SETUP.md`（逐步说明时钟树、TIM4 20kHz PWM [PD12/PD13]、TIM3 编码器 [PC6/PC7]、USART1/USART2 DMA+IDLE、I2C1 400kHz、GPIO Input/Output 配置）。
 2. 在 `firmware/stm32f407_hal/Core/App/` 下编写可编译、解耦的 C 模块（.h/.c）：
    - `lamp_pwm.c/h`：双路 20kHz 暖/冷光 PWM、Gamma 2.2 校正、300ms 平滑渐变。
    - `bh1750.c/h`：I2C1 驱动与照度读取（带超时错误码，不死等）。

@@ -81,7 +81,7 @@ static void tx(const char *line,void *ctx) {
     if(n>=sizeof l->ack_queue[0]) {++io_errors;return;}
     memcpy(l->ack_queue[l->ack_head],line,n+1);
     l->ack_head=next;
-    mark_dirty();
+    if(!strstr(line, ":PONG\n")) mark_dirty();
 }
 static bool send_async(Link *l,const char *line) {
     if(l->uart->gState!=HAL_UART_STATE_READY)return false;

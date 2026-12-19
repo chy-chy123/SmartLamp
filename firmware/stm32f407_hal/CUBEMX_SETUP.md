@@ -17,17 +17,19 @@ standard SkyStar F407) before configuring; common ground, logic-level MOSFET inp
    PWM mode 1 active high, initial pulse 0, ARR preload enabled.
    84 MHz / 4200 = 20 kHz. Do not drive LED directly from GPIO.
 3. TIM3 encoder PC6 (CH1) / PC7 (CH2) (AF2): encoder TI1+TI2, ARR 65535, prescaler 0,
-   both input filters ~8, no prescale, rising polarity. PB0 input pull-up
-   EXTI falling; app polls the switch to measure short (30 ms minimum)
-   and long (800 ms) presses, so EXTI callback needs no blocking work.
+   both input filters ~8, no prescale, rising polarity. PB0: GPIO_Input (Pull-Up).
+   Firmware polls and debounces short (30 ms minimum) and long (800 ms)
+   presses; no EXTI interrupt is needed.
 4. USART1 PA9 TX/PA10 RX and USART2 PA2 TX/PA3 RX: asynchronous
    115200 8N1, no flow control. Add RX DMA circular, byte alignment,
    memory increment, enable HT/TC and global USART IRQ for IDLE. CubeMX
    selects nonconflicting RX streams (USART1 DMA2 Stream2 Ch4,
    USART2 DMA1 Stream5 Ch4). Enable UART error and DMA IRQ handlers.
    Use recent HAL supporting HAL_UARTEx_ReceiveToIdle_DMA.
-5. I2C1 PB6 SCL/PB7 SDA: AF open-drain 400 kHz, external 4.7k pull-ups
-   to 3.3 V as needed; BH1750 0x23, SSD1306 0x3C,
+5. I2C1 PB6 SCL/PB7 SDA: AF open-drain 400 kHz. With power off, measure
+   the parallel pull-up resistance of each line to 3.3 V before fitting
+   external resistors. Do not add pull-ups if already within 1.5–4.7 kΩ.
+   BH1750 0x23, SSD1306 0x3C,
    optional INA219 0x40 (not currently sampled).
 6. PB12 LD2410C OUT input pulldown, PC4 active-high buzzer module,
    PC5 status LED push-pull output low at startup. Enable GPIO clocks.
@@ -54,7 +56,8 @@ standard SkyStar F407) before configuring; common ground, logic-level MOSFET inp
    exercise all 8 CMD types on both UARTs, validate immediate ACK/ERR,
    periodic TEL, knob and button, OLED and presence; measure ACK latency
    under combined telemetry/display load, PWM frequency and 300 ms ramp.
-   Verify ACK deadline of 10 ms on physical hardware; current bounded HAL
+   Verify the <10 ms ACK target under normal I2C operation on hardware.
+   Measure bus-fault and timeout cases separately; current bounded HAL
    transfers and scheduling are not a measured hardware timing guarantee.
 
 ## PC test

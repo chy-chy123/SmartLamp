@@ -1,7 +1,10 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import runpy
 import socket
+import threading
+from unittest.mock import Mock
 import time
 
 import cv2
@@ -9,6 +12,7 @@ import numpy as np
 import pytest
 
 import app as app_module
+from backend.cloud_gateway import CloudDeviceGateway
 from backend.device_registry import DeviceRegistry
 
 
@@ -161,6 +165,7 @@ def test_password_cookie_and_header(setup_app, monkeypatch):
     client, _ = setup_app()
     assert client.get("/api/auth/status").json["authenticated"] is False
     assert client.get("/api/stream").status_code == 401
+    assert client.get("/video_feed").status_code == 401
     assert client.get("/api/state").status_code == 401
     assert client.post("/api/auth/login", json={"password": "wrong"}).status_code == 401
     login = client.post("/api/auth/login", json={"password": "smart-密码"})
@@ -209,3 +214,89 @@ def test_image_and_viewer_routes(setup_app):
         assert client.get(url).status_code == 200
     for url in ("/3d/%2e%2e/app.py", "/3d/stl/../app.py", "/3d/models/../index.html"):
         assert client.get(url).status_code in (400, 404)
+
+
+def test_stream_quota_released_on_close_and_stop(setup_app, monkeypatch):
+    monkeypatch.setenv("SMARTLAMP_MAX_SSE_CLIENTS", "1")
+    client, services = setup_app()
+    client.head("/api/stream").close()
+    with client.get("/api/stream", buffered=False) as first:
+        assert first.status_code == 200
+        with client.get("/api/stream", buffered=False) as refused:
+            assert refused.status_code == 429
+            assert refused.json == {"ok": False, "error": "SSE 连接数已达上限，请降级轮询"}
+    with client.get("/api/stream", buffered=False) as second:
+        assert second.status_code == 200
+        assert next(second.response).startswith(b"data:")
+        services["hub"]._stop.set()
+        assert next(second.response, None) is None
+
+
+def test_gateway_limits_handshakes_accepts_crlf_and_validates_frames(tmp_path):
+    registry = DeviceRegistry(tmp_path / "devices.json", "default-test-token")
+    logs, frames = [], []
+    gateway = CloudDeviceGateway(registry, host="127.0.0.1", port=0, max_connections=1,
+                                 logger=lambda msg, level: logs.append((level, msg)),
+                                 on_ack=lambda device, line: frames.append(line))
+    gateway.start()
+    try:
+        with connected(gateway) as (sock, reader):
+            sock.sendall(b"AUTH:lamp-main:")
+            with connected(gateway) as (_, extra):
+                assert extra.read(1) == b""
+            until(lambda: any(level == "WARN" for level, _ in logs))
+            sock.sendall(b"default-test-token\r\n")
+            assert reader.readline() == b"AUTH_OK:lamp-main\n"
+            sock.sendall(b"ACK:1:INVALID\nERR:2:INVALID\nERR:3:BAD_FORMAT\nACK:4:PONG\n")
+            until(lambda: "ACK:4:PONG" in frames)
+            assert frames == ["ERR:3:BAD_FORMAT", "ACK:4:PONG"]
+            assert any(level == "WARN" and "BAD_FORMAT" in msg for level, msg in logs)
+    finally:
+        gateway.close()
+
+
+def test_device_deleted_before_view_returns_404(setup_app, monkeypatch):
+    client, services = setup_app()
+    monkeypatch.setattr(services["hub"], "get_snapshot", lambda: {"devices": []})
+    assert client.patch("/api/devices/lamp-main", json={"name": "Desk"}).status_code == 404
+    assert client.post("/api/devices", json={"name": "New"}).status_code == 404
+
+
+def test_factory_import_does_not_create_registry_or_executor(tmp_path, monkeypatch):
+    path = tmp_path / "import-devices.json"
+    monkeypatch.setenv("SMARTLAMP_DEVICES_PATH", str(path))
+    pool = Mock()
+    monkeypatch.setattr("concurrent.futures.ThreadPoolExecutor", pool)
+    namespace = runpy.run_path(app_module.__file__)
+    assert callable(namespace["create_app"])
+    pool.assert_not_called()
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_gateway_handshake_write_does_not_hold_global_lock(valid):
+    registry, sock = Mock(), Mock()
+    registry.verify_token.return_value = valid
+    gateway = CloudDeviceGateway(registry)
+    listener = gateway._listener = Mock()
+    gateway._authenticate = Mock(return_value=("lamp-main", "test-token"))
+    gateway._receive = Mock()
+    entered, release = threading.Event(), threading.Event()
+
+    def stalled_write(data):
+        entered.set()
+        release.wait(3)
+
+    sock.sendall.side_effect = stalled_write
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            serving = pool.submit(gateway._serve, listener, sock)
+            try:
+                assert entered.wait(1)
+                assert not pool.submit(gateway.is_online, "unrelated").result(timeout=1)
+            finally:
+                release.set()
+            serving.result(timeout=1)
+    finally:
+        gateway.close()
+    sock.sendall.assert_called_once_with(b"AUTH_OK:lamp-main\n" if valid else b"AUTH_ERR:UNAUTHORIZED\n")

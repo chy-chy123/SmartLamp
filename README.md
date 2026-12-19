@@ -1,7 +1,7 @@
-# SmartLamp v2.0 — 基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统
+# SmartLamp v2.5 — 基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统
 
 > **正式项目名称**：《基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统设计》
-> **当前状态**：PC 端前后端、防误触手势引擎、PID 物理仿真、STM32F407 HAL 应用层固件、ESP32 透传网关及 3D 结构/PCB 规格已完成 v2.0 合流与验收，支持无硬件离线仿真演示与真机无缝接入。
+> **当前状态**：已完成 v2.5 全栈升级（含阿里云反向 TCP 长连接网关、Logitech G HUB 多设备中心、本机摄像头离线 MediaPipe JS 引擎、Windows 桌面安全代理、STM32F407 HAL 应用层固件、ESP32 双模透传网关及零穿模 3D 外壳/150×110mm PCB 规格），支持无硬件离线仿真演示、阿里云远程管控与真机无缝接入。
 
 ---
 
@@ -12,12 +12,12 @@
   - `I2C1`（`PB6`/`PB7`）驱动 BH1750 实时测照度并运行 5Hz 离散增量式 PID 恒照度闭环（±15 Lux 舒适死区），同步刷新 0.96 寸 SSD1306 OLED 状态屏。
   - `TIM3`（`PC6`/`PC7`，避开高配版 `PA4~PA7` W25Q128 Flash）硬件正交解码 EC11 旋钮 + `PB0` 按键、`PB12` 读取 HLK-LD2410C 毫米波人体存在信号、`PC4`/`PC5` 非阻塞声光报警。
   - `USART1`（USB 调试/直连）与 `USART2`（ESP32 网关）采用循环 DMA + IDLE 接收，独立 ACK 队列与 1Hz `TEL:` 双向遥测。
-- **ESP32（MicroPython）—— 局域网 Wi-Fi 原样透传网关**
-  - 在 `TCP:9000` 上维护长连接，与 STM32F407（`USART2`）双向原样透传 `CMD:<seq>:...` / `ACK:<seq>:...` / `TEL:...` ASCII 行帧，内置 Wi-Fi 断线自动重连。
-- **PC 边缘视觉与 Web 控制台（Flask + MediaPipe + 原生 ES6）**
-  - 5 大防误触手势状态机：`open_palm`（0.45s）、`victory`（0.45s）、`pinch_dim`（0.30s 激活 + EMA 平滑 + 8Hz 异步合并调光）、`thumb_up`（0.50s 切色温）、`fist_sos`（紧握拳 + 中心 ROI + 1.80s 倒计时环紧急求救）。
-  - 链路自动优先级：**ESP32 Wi-Fi TCP 原样透传（带离线熔断） → USB 串口直连（带 `seq` ACK 校验） → `demo_mode` 物理仿真闭环**。
-  - 纯本地化、零外网 CDN 依赖的新一代 Web 控制台，支持 SSE 实时流、双色温拟物光晕、PID 三曲线、硬件拓扑监控与 P1 可选安防抓拍/异步推送。
+- **ESP32（MicroPython）—— 双模 Wi-Fi 物联网原样透传网关**
+  - 同时支持**阿里云主动反向 TCP:9000 长连接（`AUTH:<device_id>:<token>` 握手）**与**局域网 `TCP:9000` 服务端监听**，与 STM32F407（`USART2`）双向原样透传 `CMD:<seq>:...` / `ACK:<seq>:...` / `TEL:...` ASCII 行帧，内置 Wi-Fi 与 TCP 断线自动重连。
+- **PC / 云端视觉与 Web 控制台（Flask + Gunicorn + MediaPipe + 原生 ES6）**
+  - 5 大防误触手势状态机：`open_palm`（0.45s）、`victory`（0.45s）、`pinch_dim`（0.30s 激活 + EMA 平滑 + 8Hz 异步合并调光）、`thumb_up`（0.50s 切色温）、`fist_sos`（紧握拳 + 拇指扣侧 + 中心 ROI + 1.80s 倒计时环紧急求救）。
+  - 链路自动优先级：**云端反向 TCP 长连接 → ESP32 局域网 TCP 原样透传（带离线熔断） → USB 串口直连（带 `seq` ACK 校验） → `demo_mode` 物理仿真闭环**。
+  - 纯本地化、零外网 CDN 依赖的新一代 G HUB 多设备中心与三栏控制台（含离线 MediaPipe Hands JS/WASM、Windows 桌面安全代理 `desktop/smartlamp_hub.py` 与阿里云一键部署套件 `deploy/ubuntu24/`）。
 
 ---
 
@@ -48,8 +48,8 @@ py -3.11 -m venv .venv
 $env:SMARTLAMP_DISABLE_CAMERA = "1"
 .\.venv\Scripts\python.exe -m pytest -v
 
-# STM32F407 协议与 PID 算法主机侧 C99 单元测试（支持 gcc 或 .venv 内安装的 ziglang）
-.\.venv\Scripts\python.exe -m ziglang cc -std=c99 -Wall -Wextra -Werror -I firmware/stm32f407_hal/Core/App tests/test_f407_core.c firmware/stm32f407_hal/Core/App/protocol.c firmware/stm32f407_hal/Core/App/pid_lux.c -lm -o archive/temp/f407_core_test.exe
+# STM32F407 协议、PWM 与 PID 算法主机侧 C99 单元测试（支持 gcc 或 .venv 内安装的 ziglang）
+.\.venv\Scripts\python.exe -m ziglang cc -std=c99 -Wall -Wextra -Werror -DLAMP_PWM_HOST_TEST -I firmware/stm32f407_hal/Core/App tests/test_f407_core.c firmware/stm32f407_hal/Core/App/protocol.c firmware/stm32f407_hal/Core/App/pid_lux.c firmware/stm32f407_hal/Core/App/lamp_pwm.c -lm -o archive/temp/f407_core_test.exe
 .\archive\temp\f407_core_test.exe
 ```
 
@@ -61,9 +61,11 @@ $env:SMARTLAMP_DISABLE_CAMERA = "1"
 | :--- | :--- | :--- |
 | 项目地图 | `WORKSPACE_MAP.md` | 全库目录树、文件职责与状态总览 |
 | 通信与算法冻结 | `docs/V2_系统架构与协议冻结.md` | `CMD:`/`ACK:`/`TEL:` 帧协议、手势状态机、PID 公式与 Web API 契约 |
-| 硬件与引脚冻结 | `docs/V2_硬件架构与完整BOM清单.md` | 12V 电源树、STM32F407 引脚总表与 BOM |
+| 云端与 G HUB 冻结 | `docs/V2.5_云端多设备与G_HUB架构冻结.md` | 阿里云反向 TCP 认证握手、多设备管理、访问密码鉴权与一键部署契约 |
+| 硬件与引脚冻结 | `docs/V2_硬件架构与完整BOM清单.md` | 12V 3A 电源树、STM32F407 引脚总表与 BOM |
 | 采购与上电 SOP | `docs/V2_终极采购清单与可行性验算.md` | 2020 铝臂方案、电学/防翻倒验算与 4 步零烧板上电流程 |
-| 集成底板 PCB | `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 130×100mm 双层底板孔位、封装与 16 组电气网络表 |
+| 集成底板 PCB | `docs/V2_嘉立创EDA集成转接底板PCB设计规格书.md` | 150×110mm 双层全直插底板全流程实操手册与 18 组电气网络表 |
+| 云端与桌面部署 | `deploy/ubuntu24/DEPLOY_ALIYUN.md`、`desktop/`、`scripts/virtual_lamp_client.py` | 阿里云 Ubuntu 24.04 一键部署、Windows 桌面代理与虚拟实体台灯联调客户端 |
 | STM32 固件指南 | `firmware/stm32f407_hal/CUBEMX_SETUP.md` | 立创·天空星 8MHz 时钟树、TIM4/TIM3/USART1/2/I2C1 配置与 `Core/App/` 集成步骤 |
 | 3D 交互装机图谱 | `hardware/3d_viewer/index.html` | 离线 Three.js 1:1 物理拆解、51 根接线清单与通电模拟 |
 | 3D 打印外壳模型 | `hardware/openscad/README.md` | 参数化分件 OpenSCAD 源码与 3 件闭合 STL |

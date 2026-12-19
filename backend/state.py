@@ -38,6 +38,8 @@ class SmartLampHub:
         self.security = None
         self._frame_jpeg: bytes | None = None
         self._stop = threading.Event()
+        self._was_demo = True
+        self._armed_guard_until = 0.0
         self._simulation_thread: threading.Thread | None = None
         self._last_history_tick: float | None = None
         self._state = {
@@ -143,6 +145,7 @@ class SmartLampHub:
                 raise KeyError(device_id)
             if self.active_device_id != device_id:
                 self.active_device_id = device_id
+                self._armed_guard_until = 0.0
                 self._telemetry_history.clear()
                 self._state["telemetry_history"] = []
                 self._last_history_tick = None
@@ -189,25 +192,47 @@ class SmartLampHub:
                     row["last_seen_at"] = links["mcu_last_telemetry_at"]
         return rows
 
-    def get_snapshot(self) -> dict:
+    def gesture_context(self) -> tuple[str, str]:
         with self._lock:
+            return self.active_device_id, self._state["vision"]["interaction_mode"]
+
+    def _tick_locked(self, demo: bool) -> int:
+        # Snapshots and the simulation thread must observe the same transition.
+        if not demo:
+            self._was_demo = False
+            return 0
+        now = self._monotonic()
+        if not self._was_demo:
+            self.simulator.sync_clock(now)
+            self._was_demo = True
+            return 0
+        return self.simulator.tick(now)
+
+    def get_snapshot(self) -> dict:
+        # DeviceLink invokes telemetry callbacks under its lock. Never take that
+        # lock while holding the hub lock; retry if the selected device changed.
+        while True:
             active = self.active_device_id
-            links = self.device_link.snapshot() if self.device_link else self._state["links"]
-            if links["demo_mode"]:
-                self.simulator.tick(self._monotonic())
-                telemetry = parse_telemetry_line(self.simulator.telemetry_line())
-            elif links["active_transport"] == "cloud":
-                telemetry = (self.cloud_gateway.device_runtime(active).get("telemetry")
-                             or self._initial_telemetry)
-            else:
-                telemetry = self._local_telemetry or self._initial_telemetry
-            self.apply_telemetry(telemetry, append_history=False)
-            self._state.update(active_device_id=active, devices=self._devices(active, links),
-                               server_mode=self.server_mode, auth_required=self.auth_required)
-            self._state["timestamp"] = self.clock()
-            if links is not None:
-                self._state["links"] = links
-            return deepcopy(self._state)
+            links = self.device_link.snapshot(active) if self.device_link else None
+            with self._lock:
+                if active == self.active_device_id:
+                    return self._snapshot_locked(active, links or self._state["links"])
+
+    def _snapshot_locked(self, active, links) -> dict:
+        self._tick_locked(links["demo_mode"])
+        if links["demo_mode"]:
+            telemetry = parse_telemetry_line(self.simulator.telemetry_line())
+        elif links["active_transport"] == "cloud":
+            telemetry = (self.cloud_gateway.device_runtime(active).get("telemetry")
+                         or self._initial_telemetry)
+        else:
+            telemetry = self._local_telemetry or self._initial_telemetry
+        self.apply_telemetry(telemetry, append_history=False)
+        self._state.update(active_device_id=active, devices=self._devices(active, links),
+                           server_mode=self.server_mode, auth_required=self.auth_required)
+        self._state["timestamp"] = self.clock()
+        self._state["links"] = links
+        return deepcopy(self._state)
 
     def apply_telemetry(self, telemetry: dict, append_history: bool = True) -> None:
         with self._lock:
@@ -220,7 +245,8 @@ class SmartLampHub:
             lamp["current_lux"] = telemetry["lux"]
             lamp["presence"] = telemetry["presence"]
             lamp["alarm_active"] = telemetry["alarm"]
-            self._state["security"]["armed"] = telemetry["armed"]
+            if self._monotonic() >= self._armed_guard_until:
+                self._state["security"]["armed"] = telemetry["armed"]
             if append_history:
                 self._append_telemetry_locked(telemetry)
 
@@ -237,7 +263,10 @@ class SmartLampHub:
             self._state["timestamp"] = self.clock()
 
     def update_security(self, **updates) -> None:
+        online = "armed" in updates and self.device_link and not self.device_link.snapshot()["demo_mode"]
         with self._lock:
+            if "armed" in updates:
+                self._armed_guard_until = self._monotonic() + 1.5 if online else 0.0
             self._state["security"].update(updates)
             self._state["timestamp"] = self.clock()
 
@@ -280,12 +309,10 @@ class SmartLampHub:
 
     def _simulation_loop(self) -> None:
         while not self._stop.wait(PERIOD_SECONDS):
-            if self.device_link and not self.device_link.snapshot()["demo_mode"]:
-                continue
-            steps = self.simulator.tick(self._monotonic())
-            if steps:
-                telemetry = parse_telemetry_line(self.simulator.telemetry_line())
-                self.apply_telemetry(telemetry)
+            demo = not self.device_link or self.device_link.snapshot()["demo_mode"]
+            with self._lock:
+                if self._tick_locked(demo):
+                    self.apply_telemetry(parse_telemetry_line(self.simulator.telemetry_line()))
 
     def _append_telemetry_locked(self, telemetry: dict) -> None:
         now = self.clock()
