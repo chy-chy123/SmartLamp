@@ -1621,6 +1621,9 @@
             isUnloading
         });
         currentDeviceId = null;
+        window.dispatchEvent(new CustomEvent("smartlamp:sync-halted", {
+            detail: { isUnloading: Boolean(isUnloading) }
+        }));
         return teardownPromise;
     }
 

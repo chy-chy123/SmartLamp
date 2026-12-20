@@ -342,3 +342,45 @@
      1. `backups/SmartLamp_before_phase11_rework3_0c06975_20261220.zip`
      2. `backups/SmartLamp_before_phase11_rework4_637579b_20261220.zip`（SHA256：`55BE6D3EF2946CDDF1C45BFFEED5121C36E01B50FF80A4E63C12EEC71034AA4D`）
    - 隔离目录 `archive/temp/phase11_rework4_verify_20261220/` 已清除全部 22 份 `profile_*` 与 22 份 `runtime_*`（清除前审计转储总计 `0` 份 `.dmp`，见 `cleanup_and_dump_audit.json`），仅保留脚本、日志、JSON 实证与测试截图，无 profile、运行时配置或转储残留；不合入 `main`、不推送、不部署，移交 Codex 最终复核。
+
+
+---
+
+## 十一、Phase 1.1 六轮独立终审缺陷定向收口与夹具加固实证（基于 `22daf1d0`）
+
+针对 Codex 对 `frontend-phase11@22daf1d0` 独立终审复核单（`archive/temp/phase11_reaudit_22daf1d0_01/独立终审复核单.md`）查出的 5 项产品问题（3 项 P1 + 2 项 P2）及 2 处测试夹具缺陷，经赤鸢兄确认方案后，本轮严格按“定向修复、不重做选灯状态机、不改冻结协议、不动后端/固件/历史实证目录”的边界完成整改，并在全新隔离目录 `archive/temp/phase11_rework5_verify_20261220/` 内跑通全量验证（暂未合入 `main`、未推送、未部署）。
+
+### 1. 本轮产品与夹具改动摘要
+
+- **`static/js/hub_cloud.js`（5 项产品缺陷全量闭环）**：
+  1. **P1｜重复 ID 双层防护与超时核实精准归属**：提交前先校验自定义 ID 格式（`^[A-Za-z0-9_-]{1,32}$`）并拦截 `latestState.devices` 中已知重复 ID（本地直拦 **0 次 POST**，不引导重置已有设备）；若本地状态落后/跨标签并发撞 ID 触发超时核实，`classifyVerifiedDevice()` 严格只按精确 `d.id === targetId` 匹配、**绝不回退按 `name` 猜测**，明确区分 `existing_conflict`（提交前已存在）、`ambiguous_conflict`（ID 已被不同名称/类型/模型设备占用，来源不明，不报成功、不引导重置）、`created_this_request` / `created_matching_explicit`（新增精确命中）与 `not_found_yet`。
+  2. **P1｜留空自动 ID 同创建意图复用与双向竞态幂等（零协议变更）**：留空 ID 提交时，前端沿用现有可选 `id` 字段，为当前创建意图生成 48-bit 熵固定 ID（`<lamp|gps>-<12位hex>`，避开已知 ID）；超时未查到时文案明确区分“此刻尚未查到”与“不能确定未创建”，保留关闭能力；点击重试严格复用同一 ID——原 POST 后到时撞后端 `_LOCK` 唯一约束返回 400（服务端仅 1 台设备），原 POST 先到使重试收 400 时前端自动二次核实确认由先前在途请求建出并拦停重复建灯（若 SSE 已推回该 ID 亦直接拦截 0 POST）。
+  3. **P1｜弹窗焦点陷阱与顶栏离页入口四态门控**：新增模态框 `Tab`/`Shift+Tab` 捕获级焦点环与 `focusin` 兜底（保留 `#logoutBtn` 最高优先级），打开弹窗或切换至 `#tokenResultBox` 自动聚焦弹窗内控件，杜绝焦点泄漏到 `BODY` / `navHubBtn` / `navControlBtn` / `nav3dLink`；同时给 `#nav3dLink`、`#navHubBtn`、`#navControlBtn` 及应用内同页链接统一挂接 `isTokenFlowBlockingNavigation()` 拦截与 `aria-disabled` 提示，覆盖 **创建中**、**重置中**、**未确认保存**（全阻断留守 `/`）与 **已确认保存 / 正常态**（解除阻塞、清密后正常进 `/3d/`）。
+  4. **P2｜`pagehide` 与停机统一强制清理**：`hub_cloud.js` 的 `pagehide` 与新接通的 `smartlamp:sync-halted` 事件统一调用幂等、零网络请求的 `clearSensitiveUi()`，覆盖在途态（`submitting`/`verifying`/`rotating`）与展示态（`token`），清空明文/元数据/确认勾选、销毁全部定时器并维持 `online` 零自动重连。
+  5. **P2｜重置令牌超时核实绑定 `rotateTokenSeq` 与独立定时器纳管**：新增 `activeRotateVerify` 跟踪对象与 `cancelActiveRotateVerify()`，在启动新一轮重置、同窗其他操作、关窗及停机时立即销毁旧核实定时器并令旧回包失效；回调同时核对 `modalSeq === actionModalSeq && myRotateSeq === rotateTokenSeq && !isRotateBusy()`，彻底杜绝旧核实回包覆盖新重置提示。
+- **`static/js/smartlamp.js`、`templates/index.html`、`static/css/smartlamp.css`**：`stopAllSync()` 同步派发纯本地 `smartlamp:sync-halted` 事件；三处 `.modal-card` 增补 `tabindex="-1"` 兜底承接焦点环；增补 `.hub-nav-link.is-nav-blocked` 禁用反馈样式。
+- **测试夹具加固（仅写入新隔离目录 `archive/temp/phase11_rework5_verify_20261220/`，原历史目录零改动）**：
+  - `rework_verify.cjs`：`createEventWaiter` 标注 `err.code = "CDP_EVENT_TIMEOUT"`，`navigateAndWaitLoad()` 在任何 `await` 前即接好 `loadWaiter.promise` 的错误处理分支，仅在 `swallowLoadTimeout === true` 且确为预期加载超时时按需消化（`stage=load_swallowed`），彻底消除 `unhandledRejection` 绕过 `[CLEANUP]`；311 行原 `assert.` 断言全部保留。
+  - `add_mutex_gate.cjs`：`loginAndOpenHub()` 在 `readyState === 'complete'` 后先等待“已确认设备 ID 或 `#authModal` 可见”再分支，消除首跑采样竞态；同步更新 4b 诚实文案断言。
+
+### 2. 五项产品缺陷与夹具修复全量实证矩阵
+
+隔离实证目录：`archive/temp/phase11_rework5_verify_20261220/`（12 份历史原样只读脚本逐字节复制并验 SHA256 12/12 一致，见 `copied_files_sha256.json`）。
+
+| 验收项目与命令 | 实测退出码 | 实证结果与客观说明 |
+| :--- | :---: | :--- |
+| `node waiter_default.cjs false` / `true` & `node waiter.cjs` | **3/3 exit 0** | `false` → `outcome="caught"` + `[CLEANUP]`；`true` → `stage=load_swallowed` + `outcome="resolved"` + `[CLEANUP]`；`unhandled=[]`、`handledLater=0`（见 `waiter_false.log`、`waiter_true.log`、`waiter.log`） |
+| `node add_mutex_handlers.cjs`（含五轮新增白盒 6a–6f） | **exit 0** | 全覆盖方案 A+ 互斥 + 本地重复 ID 直拦 0 POST + 跨标签重复 ID `ambiguous_conflict` + 显式 ID 不回退同名 + 自动 ID 复用与 400 反向核实 + `pagehide` 双态清密 + 顶栏 3D 四态门控 + 同窗二次重置旧核实零覆盖（见 `add_mutex_handlers.json`） |
+| `node rework5_gate.cjs`（600 ms 加速真实 Edge 全场景） | **exit 0** | 5 项缺陷 `failed` 全 `false`：已知 `lamp-b` 本地 0 POST；跨标签 `lamp-race-dup` 真实 400 延迟核实判冲突/来源不明且不引导重置；显式 ID 不回退同名；自动 ID 原 POST 后到与先到双向均 `[201, 400]`、严格 **1 台设备**（`lamp-c4f0ad304300` / `lamp-88fc560186bf`）；创建中/重置中/未确认（35 次 Tab 全程只在弹窗 4 控件循环，0 次 `BODY`/`nav3dLink`）全拦截，已确认与正常态均可正常进入 `/3d/`（`confirmed`）；`pagehide` 在途/展示双态清密且 `online` 0 重连；同窗二次重置旧核实零覆盖；双灯 0 指令、0 JS 异常（见 `rework5_gate_fast.json`） |
+| `node rework5_gate.cjs --default-timeout`（15 s 真实默认超时） | **exit 0** | 全部同上全场景在真实默认 15 秒超时下首跑一次全绿：原 POST 后到/先到均 `[201, 400]`、严格 1 台设备（`lamp-af75a09a574d` / `lamp-e023bcf62102`），`failed` 五项全 `false`，双灯 0 指令、0 JS 异常（见 `rework5_gate_default.json`） |
+| `node add_mutex_gate.cjs` & `node add_gate.cjs nav` | **2/2 exit 0** | `add_mutex_gate.cjs` 含登录等待加固首跑即 exit 0，7 大互斥场景与 `normal3d` 全绿；原样 `add_gate.cjs nav` exit 0（原样 `add_handlers.cjs` 仍按方案 A+ 互斥策略实测 exit 1 并留档 `add_handlers.log`） |
+| 9 份原样历史回归门禁（`navigation_gate`/`navigation_normal`/`gate`/`sequence`/`confirm`/`expanded`/`valid_r2_r3`/`fixed_orig_r1`/`fixed_orig_r2_r3`） | **9/9 首跑 exit 0** | 全部顺序首跑一次通过，无任何重跑补录 |
+| `node rework_verify.cjs` 连续 3 轮（保留 311 行原断言） | **3/3 exit 0** | R1 `141576 ms` / R2 `142034 ms` / R3 `142410 ms`，均 `53/53 load_fired`、`285` 帧遥测保活、`graceful_browser_close code=0`、`crashDumpsAfterClose=0`、双标签 0 异常（见 `rework_verify_report_r1..r3.json`） |
+| 静态与后端全量基线（隔离 `work/` 执行） | **全 exit 0** | `git diff --check`、5 份 `node --check`、`scripts/check_project.py`、`pytest` **`134 passed, 11 subtests passed in 17.46s`**、`unittest` **`Ran 55 tests in 3.574s / OK`** |
+
+> **关于原样 `extra_default.cjs` / `extra.cjs` 用例 1 的客观接口差异说明**：因本轮按复核单建议启用了“提交前本地直接拦截已知重复 ID `lamp-b`（0 POST）”，原样旧脚本 `extra_default.cjs:12` 中 `await wait('window.http && ...')` 假设前端必须对已知 `lamp-b` 发出 POST，故会等待发包超时；本轮以 `rework5_gate.cjs`（默认 15s + 600ms 双版）同时完整覆盖“已知重复 ID 本地直拦（0 POST）”和“跨标签未知重复 ID 真实 POST 400 + 延迟响应超时核实（不误报成功、不引导重置）”两条路径，绝不放开本地直拦，亦未改动历史目录任何脚本。
+
+### 3. 备份轮转、临时态清理与提交一致性
+
+- **改前备份双留存**：改前已将 `frontend-phase11@22daf1d0` 全量跟踪文件归档至 `backups/SmartLamp_before_phase11_rework5_22daf1d0_20261220.zip`（SHA256：`7F5F1AD773688F4F34E0589AD6B88AB0EEED7652372479CA8029DBCFA9CC5B85`），较早的 `SmartLamp_before_phase11_rework3_0c06975_20261220.zip` 已按规移入 `archive/backups/`，`backups/` 严格仅保留最近 2 份。
+- **隔离运行态清理审计**：清理前全隔离目录共统计 `18` 份 `profile_*`、`18` 份 `runtime_*`，实测 `.dmp` 转储数总计 **`0`**（记录于 `disposable_counts.json`），随后已全部清除至 `0` 残留；交由 Codex 复核时仅需参考报告与脱敏 JSON/日志，不直接分发截图。

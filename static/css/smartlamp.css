@@ -2263,6 +2263,16 @@ input:disabled {
     opacity: 0.55;
 }
 
+.hub-nav-link.is-nav-blocked,
+.hub-nav-btn.is-nav-blocked {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.modal-card:focus {
+    outline: none;
+}
+
 
 @media (max-width: 720px) {
     .topbar-center {
