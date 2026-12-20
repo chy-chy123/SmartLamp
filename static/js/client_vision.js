@@ -61,8 +61,14 @@
     let activeInferenceToken = null; // { sessionToken, handsInstance, sourceId, deviceId, deviceEpoch, capturedFrame, received, promise }
     let pendingInference = null;
     const retiredHandsEntries = new Set(); // { instance, retiredAt, closed, timer }
+    let retiredHandsCloseAttemptCount = 0;
+    let retiredHandsClosingCount = 0;
     let retiredHandsClosedCount = 0;
+    let retiredHandsCloseFailedCount = 0;
+    let retiredHandsForceCloseAttemptCount = 0;
     let retiredHandsForceClosedCount = 0;
+    let retiredHandsNoCloseMethodCount = 0;
+    let lastRetiredHandsCloseError = null; // { forced, phase: "sync" | "async", message, at }
     let handsCreatedCount = 0;
 
     // 视频新鲜度与真实新观测状态（FE01 / R2）
@@ -95,8 +101,10 @@
     let lastAppliedOptions = null;
 
     // SOS 抓拍状态与失败重试缓存（R3：严格绑定 event_id、摄像头会话与原冻结帧）
-    let lastFailedSosSnapshot = null; // { imageBase64, eventId, deviceId, sourceId, frameId, deviceEpoch, sessionToken }
+    let lastFailedSosSnapshot = null; // { imageBase64, eventId, deviceId, sourceId, frameId, deviceEpoch, sessionToken, opId }
     let sosUploadState = "idle"; // idle | uploading | uploaded | failed | no_frame
+    let sosUploadOpSeq = 0;
+    let activeSosUploadToken = null; // { opId, sessionToken, sourceId, eventId, deviceId, deviceEpoch, frameId }
     let lastClaimNotice = "";
 
     // 统一互斥手动调试会话状态机（R2 + Phase 1.1 二轮：按住与捏合共用操作身份、指针与单次收尾）
@@ -167,6 +175,8 @@
         inFlightFrameCache.forEach((frame) => releaseFrozenFrame(frame));
         inFlightFrameCache.clear();
         if (clearFailedRetry) {
+            sosUploadOpSeq += 1;
+            activeSosUploadToken = null;
             lastFailedSosSnapshot = null;
         }
     }
@@ -543,17 +553,55 @@
         const inst = entry.instance;
         entry.instance = null;
         retiredHandsEntries.delete(entry);
+        if (!inst || typeof inst.close !== "function") {
+            retiredHandsNoCloseMethodCount += 1;
+            return;
+        }
+        retiredHandsCloseAttemptCount += 1;
         if (forced) {
-            retiredHandsForceClosedCount += 1;
+            retiredHandsForceCloseAttemptCount += 1;
+        }
+        let res;
+        try {
+            res = inst.close();
+        } catch (err) {
+            retiredHandsCloseFailedCount += 1;
+            lastRetiredHandsCloseError = {
+                forced: Boolean(forced),
+                phase: "sync",
+                message: err?.message ? String(err.message) : String(err),
+                at: Date.now()
+            };
+            console.warn("[SmartLamp] retired Hands.close() sync error:", err);
+            return;
+        }
+        if (res && typeof res.then === "function") {
+            retiredHandsClosingCount += 1;
+            res.then(
+                () => {
+                    retiredHandsClosingCount = Math.max(0, retiredHandsClosingCount - 1);
+                    retiredHandsClosedCount += 1;
+                    if (forced) {
+                        retiredHandsForceClosedCount += 1;
+                    }
+                },
+                (err) => {
+                    retiredHandsClosingCount = Math.max(0, retiredHandsClosingCount - 1);
+                    retiredHandsCloseFailedCount += 1;
+                    lastRetiredHandsCloseError = {
+                        forced: Boolean(forced),
+                        phase: "async",
+                        message: err?.message ? String(err.message) : String(err),
+                        at: Date.now()
+                    };
+                    console.warn("[SmartLamp] retired Hands.close() async rejection:", err);
+                }
+            );
+            return;
         }
         retiredHandsClosedCount += 1;
-        if (inst && typeof inst.close === "function") {
-            try {
-                const res = inst.close();
-                if (res && typeof res.catch === "function") {
-                    res.catch(() => {});
-                }
-            } catch (_) {}
+        if (forced) {
+            retiredHandsForceClosedCount += 1;
         }
     }
 
@@ -804,8 +852,29 @@
         );
     }
 
+    function matchesSosSnapshotIdentity(snap, op) {
+        if (!snap || !op) return false;
+        return (
+            snap.sessionToken === op.sessionToken &&
+            snap.sourceId === op.sourceId &&
+            snap.eventId === op.eventId &&
+            snap.deviceId === op.deviceId &&
+            snap.deviceEpoch === op.deviceEpoch
+        );
+    }
+
+    function isSosUploadOwner(op) {
+        return Boolean(
+            op &&
+            activeSosUploadToken === op &&
+            isSosSourceStillActive(op.sessionToken, op.sourceId, op.deviceId, op.deviceEpoch)
+        );
+    }
+
     function clearFailedSosRetry(options = {}) {
         const { forceResetBanner = false } = options;
+        sosUploadOpSeq += 1;
+        activeSosUploadToken = null;
         lastFailedSosSnapshot = null;
         if (forceResetBanner || sosUploadState === "failed" || sosUploadState === "uploading") {
             updateSosUploadBanner("idle", "", false);
@@ -824,22 +893,36 @@
             imageBase64 = null
         } = params || {};
 
+        if (!deviceId || !isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch)) {
+            return false;
+        }
         if (typeof eventId !== "string" || !eventId.trim()) {
             updateSosUploadBanner("failed", "SOS 响应缺少有效 event_id，未执行自动抓拍上传", false);
             return false;
         }
         const cleanEventId = eventId.trim();
-        if (!deviceId || !isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch)) {
-            clearFailedSosRetry();
-            if (!isContextStillValid(deviceId, deviceEpoch)) {
-                updateSosUploadBanner("failed", "目标设备已变化，已取消旧事件现场抓拍上传", false);
-            }
-            return false;
-        }
-        if (!imageBase64 || estimateBase64Bytes(imageBase64) > MAX_SNAPSHOT_BYTES) {
+        const myOp = {
+            opId: ++sosUploadOpSeq,
+            sessionToken,
+            sourceId,
+            eventId: cleanEventId,
+            deviceId,
+            deviceEpoch,
+            frameId
+        };
+        activeSosUploadToken = myOp;
+
+        if (lastFailedSosSnapshot && !matchesSosSnapshotIdentity(lastFailedSosSnapshot, myOp)) {
             lastFailedSosSnapshot = null;
-            updateSosUploadBanner("no_frame", "SOS 报警已触发，但无可用触发帧画面（或图片超 2 MiB，未上传）", false);
-            api().toast("SOS 报警已触发，无可用触发帧可上传现场图");
+        }
+
+        if (!imageBase64 || estimateBase64Bytes(imageBase64) > MAX_SNAPSHOT_BYTES) {
+            if (isSosUploadOwner(myOp)) {
+                lastFailedSosSnapshot = null;
+                activeSosUploadToken = null;
+                updateSosUploadBanner("no_frame", "SOS 报警已触发，但无可用触发帧画面（或图片超 2 MiB，未上传）", false);
+                api().toast("SOS 报警已触发，无可用触发帧可上传现场图");
+            }
             return false;
         }
 
@@ -851,14 +934,14 @@
         };
         try {
             const res = await api().post("/api/snapshot", payload);
-            if (!isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch)) {
-                lastFailedSosSnapshot = null;
+            if (!isSosUploadOwner(myOp)) {
                 if (isContextStillValid(deviceId, deviceEpoch)) {
                     api().loadSnapshots?.();
                 }
                 return false;
             }
             lastFailedSosSnapshot = null;
+            activeSosUploadToken = null;
             updateSosUploadBanner(
                 "uploaded",
                 `SOS 触发帧已归档：${res.url || "已落盘"}（若超出 2s 窗口仅作存档，通知送达以服务端状态为准）`,
@@ -869,19 +952,23 @@
             return true;
         } catch (err) {
             if (err?.status === 409) {
-                clearFailedSosRetry({ forceResetBanner: true });
-                api()?.handleDeviceMismatch409?.(err.body, deviceEpoch);
+                if (api()?.getDeviceEpoch?.() === deviceEpoch) {
+                    clearFailedSosRetry({ forceResetBanner: true });
+                    api()?.handleDeviceMismatch409?.(err.body, deviceEpoch);
+                }
                 return false;
             }
             if (err?.status === 401) {
-                clearFailedSosRetry({ forceResetBanner: true });
+                if (api()?.isSyncHalted?.() || isSosUploadOwner(myOp)) {
+                    clearFailedSosRetry({ forceResetBanner: true });
+                }
                 return false;
             }
-            // 停流/换源/切灯后晚到的上传失败：严禁重建旧缓存或重新展示重试入口
-            if (!isSosSourceStillActive(sessionToken, sourceId, deviceId, deviceEpoch)) {
-                lastFailedSosSnapshot = null;
+            // 停流/换源/切灯或已被同源新事件接管后晚到的上传失败：严禁篡改缓存、横幅或弹窗
+            if (!isSosUploadOwner(myOp)) {
                 return false;
             }
+            activeSosUploadToken = null;
             const reason = err?.message || "网络或服务器异常";
             const nonRetryable = err?.status === 400 || err?.status === 404;
             if (nonRetryable) {
@@ -895,7 +982,8 @@
                     sourceId,
                     frameId,
                     deviceEpoch,
-                    sessionToken
+                    sessionToken,
+                    opId: myOp.opId
                 };
                 updateSosUploadBanner("failed", `SOS 触发帧上传失败（${reason}），可重试仅传原图，绝不重复报警`, true);
             }
@@ -2010,7 +2098,9 @@
         if (!lastFailedSosSnapshot || sosUploadState === "uploading") return;
         const snap = { ...lastFailedSosSnapshot };
         if (!isSosSourceStillActive(snap.sessionToken, snap.sourceId, snap.deviceId, snap.deviceEpoch)) {
-            clearFailedSosRetry();
+            if (lastFailedSosSnapshot && matchesSosSnapshotIdentity(lastFailedSosSnapshot, snap)) {
+                clearFailedSosRetry();
+            }
             return;
         }
         uploadSosSnapshot(snap);
@@ -2116,10 +2206,18 @@
                 : 0,
             handsCreatedCount,
             retiredHandsPendingCount: retiredHandsEntries.size,
+            retiredHandsClosingCount,
+            retiredHandsCloseAttemptCount,
             retiredHandsClosedCount,
+            retiredHandsCloseFailedCount,
+            retiredHandsForceCloseAttemptCount,
             retiredHandsForceClosedCount,
+            retiredHandsNoCloseMethodCount,
+            lastRetiredHandsCloseError: lastRetiredHandsCloseError ? { ...lastRetiredHandsCloseError } : null,
             inFlightFrameCacheSize: inFlightFrameCache.size,
             hasLatestObservationFrame: Boolean(latestObservation?.capturedFrame),
+            sosUploadOpSeq,
+            hasActiveSosUpload: Boolean(activeSosUploadToken),
             hasFailedSosRetry: Boolean(lastFailedSosSnapshot),
             highDelayResetCount,
             lastClaimNotice

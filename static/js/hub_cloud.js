@@ -74,19 +74,33 @@
         window.location.href = `/3d/?device_id=${id}&preset=${preset}`;
     }
 
-    // FE02：切灯先锁定代数并清理旧任务，校验返回 active_device_id 一致后才提交渲染
+    // FE02 / B1：离线与停机状态直接拦截选灯；网络或服务异常失败时要求重新校准权威目标
     async function selectDevice(deviceId) {
-        const epoch = api().beginDeviceSwitch(deviceId);
+        const ui = api();
+        if (ui?.isSyncHalted?.()) {
+            throw new Error("控制台已锁定或暂停同步，无法切换设备");
+        }
+        if (ui?.isNetworkOffline?.() || navigator.onLine === false) {
+            ui?.markNetworkOffline?.("网络已离线，恢复连接并重新确认目标前暂不能切换设备");
+            throw new Error("当前网络已离线，恢复连接并重新确认目标前暂不能切换设备");
+        }
+        const epoch = ui.beginDeviceSwitch(deviceId);
+        let settled = false;
         try {
-            const result = await api().post(`/api/devices/${encodeURIComponent(deviceId)}/select`, {});
+            const result = await ui.post(`/api/devices/${encodeURIComponent(deviceId)}/select`, {});
             if (result.active_device_id && result.active_device_id !== deviceId) {
-                api().finishDeviceSwitch(epoch, null, false);
+                settled = true;
+                ui.finishDeviceSwitch(epoch, null, false, { revalidate: true });
                 throw new Error(`设备切换结果不一致（期望 ${deviceId}，实际 ${result.active_device_id}）`);
             }
-            api().finishDeviceSwitch(epoch, result.state || null, true);
+            settled = true;
+            ui.finishDeviceSwitch(epoch, result.state || null, true);
             return result;
         } catch (err) {
-            api().finishDeviceSwitch(epoch, null, false);
+            if (!settled) {
+                const shouldRevalidate = !err?.status || err.status >= 500;
+                ui.finishDeviceSwitch(epoch, null, false, { revalidate: shouldRevalidate });
+            }
             throw err;
         }
     }

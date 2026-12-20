@@ -6,7 +6,15 @@
 
 ---
 
-## 2026-12-19 Phase 1.1 前端专项整改与二轮精准返工（`frontend-phase11`，待 Codex 独立交叉复核）
+## 2026-12-20 Phase 1.1 前端三轮交错时序精准整改与复测（`frontend-phase11`，待 Codex 复核）
+
+基于 `frontend-phase11@c1bc170` 针对 Codex 第二轮独立交叉终审发现的三项交错时序缺陷（B1、B2、E1）与两项工程质量问题完成限定范围精准整改，详见 [REPORT_PHASE11_FRONTEND_20261219](docs/REPORT_PHASE11_FRONTEND_20261219.md) 第八章。本轮仅改动 `static/js/smartlamp.js`、`static/js/hub_cloud.js`、`static/js/client_vision.js` 及两份文档，未动后端/固件/防误触阈值/历史实证目录，暂未合入 `main`、未推送、未部署。
+
+- `static/js/smartlamp.js`、`static/js/hub_cloud.js`（B1 / B2）：`selectDevice()` 离线/停机直拦并保留写锁；`activeDeviceSwitch` 与 `deviceEpoch` 绑定，分离网络状态与选灯操作，恢复/冲突/网络异常下选灯失败保持不可写并自动重校准权威目标（恢复后不自动重放）；`offline` 与 `startLiveSync()` 主动接管被取代的旧切换锁并刷新提示文案，迟到旧选灯回调绝不覆写新目标或误清更新切换锁；保留 401/登出/`pagehide` 零重连。
+- `static/js/client_vision.js`（E1 + `safeCloseHandsEntry` 诊断修正）：引入单调上传请求令牌 `sosUploadOpSeq` / `activeSosUploadToken` 与 `isSosUploadOwner()`，按会话、来源、事件、设备代数与请求身份严格限制 SOS 重试缓存和横幅写权限，杜绝跨会话及同源不同事件迟到成功/503 清除新缓存；`safeCloseHandsEntry` 拆分关闭尝试、异步进行中、实际成功、同步/异步失败与无 `close` 方法计数，保留 `lastRetiredHandsCloseError` 诊断信息并打 `console.warn` 不再吞错。
+- 实证留档：保留全部历史证据目录未动；新建独立隔离实证目录 `archive/temp/phase11_rework2_verify_20261220/`（导出 146 项跟踪文件至 `work/`），原样逐字节复跑 `gate.cjs`（三项 `failed` 全 `false`，exit 0）、`sequence.cjs`（三项 `failed` 全 `false`，exit 0）、`confirm.cjs`（五项 `unexpected` 全 `false`，exit 0）、`expanded.cjs` / `valid_r2_r3.cjs` / `fixed_orig_r1.cjs`（全 exit 0），以及解决 3 秒遥测有效期与分段 CDP 超时的稳定版 `rework_verify.cjs` 连续两轮 exit 0 和 `fixed_orig_r2_r3.cjs` exit 0；全量 `node --check` 5/5、`check_project.py` exit 0、`pytest` 134 passed + 11 subtests、`unittest` 55 OK。
+
+## 2026-12-19 Phase 1.1 前端专项整改与二轮精准返工（`frontend-phase11`，已被 2026-12-20 三轮整改接续）
 
 基于 `backend@b373609` 在独立分支 `frontend-phase11` 完成 R1/R2/R3 前端专项整改（`4fa73df`）及针对 Codex 独立交叉终审 5 项缺陷（A–E）与 4 项追加要求的二轮精准整改，详见 [REPORT_PHASE11_FRONTEND_20261219](docs/REPORT_PHASE11_FRONTEND_20261219.md)。本轮未修改任何后端/测试/固件/正式 STL/PCB 资产，完整保留上一轮与 Codex 原始复核证据目录，暂未合入 `main`、未推送。
 
@@ -181,8 +189,9 @@ SmartLamp/
 | `archive/backups/SmartLamp_before_fe_stage1_20261219.zip` | 第一阶段前端加固前备份 | 已归档 | 自动/规范轮转 |
 | `archive/backups/SmartLamp_before_phase1_merge_20261219.zip` | 2026-12-19 第一阶段双线合流前完整备份（154 项，SHA256 `80c71aa9...`，本轮按双留存规则轮转归档） | **已归档** | 自动/规范轮转 |
 | `archive/backups/SmartLamp_before_phase11_backend_20261219.zip` | Phase 1.1 后端改前 142 个 Git 跟踪文件（`09b41ee9...`，本轮按双留存规则轮转归档） | **已归档** | 自动/规范轮转 |
-| `backups/SmartLamp_before_phase11_frontend_20261219.zip` | Phase 1.1 前端改前 `b373609` 全量跟踪文件归档（SHA256 `A09784C5...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
-| `backups/SmartLamp_before_phase11_rework_4fa73df_20261219.zip` | Phase 1.1 二轮返工改前 `4fa73df` 全量跟踪文件归档（SHA256 `81BEBFB6...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `archive/backups/SmartLamp_before_phase11_frontend_20261219.zip` | Phase 1.1 前端改前 `b373609` 全量跟踪文件归档（SHA256 `A09784C5...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
+| `backups/SmartLamp_before_phase11_rework_4fa73df_20261219.zip` | Phase 1.1 二轮返工改前 `4fa73df` 全量跟踪文件归档（SHA256 `81BEBFB6...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `backups/SmartLamp_before_phase11_rework2_c1bc170_20261220.zip` | Phase 1.1 三轮交错时序整改改前 `c1bc170` 全量跟踪文件归档（SHA256 `BDB32909...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
 | `archive/backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

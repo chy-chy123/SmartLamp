@@ -169,3 +169,56 @@
 4. **二轮备份轮转与客观边界声明**：
    - 较旧的 `SmartLamp_before_phase11_backend_20261219.zip` 已按军规轮转移入 `archive/backups/`；`backups/` 现保留 `SmartLamp_before_phase11_frontend_20261219.zip` 与本轮基线 `SmartLamp_before_phase11_rework_4fa73df_20261219.zip`（SHA256：`81BEBFB6EE89A3354835CB2C52F28EF9FE57473E81947E0A7A841237188396F8`）。
    - **客观声明**：本轮压力测试实测了受控模拟 `Hands` 实例的 `close()` 调度、有界挂起集合、轨道释放、Canvas 缓存归零与 V8 JS 堆变化（`2.008 → 2.517 MB`），并在真实离线 WASM 下完成了双回合兼容性冒烟；**未对浏览器底层 Emscripten/WASM C++ 线性内存做长时多小时级压测，故不对底层 WASM 内存宣称“绝对零泄漏”**。
+
+---
+
+## 八、Phase 1.1 三轮交错时序精准整改与复测实证（基于 `c1bc170`）
+
+针对 Codex 对 `frontend-phase11@c1bc170` 第二轮独立交叉终审（`archive/temp/phase11_reaudit_c1bc170_01/独立终审复核单.md`）新发现的三项交错时序缺陷（B1、B2、E1）及两项工程质量项，本轮在 `frontend-phase11` 分支严格限定修改前端产品源码 `static/js/smartlamp.js`、`static/js/hub_cloud.js`、`static/js/client_vision.js`（以及本报告与 `WORKSPACE_MAP.md`）。保持已有全部整改成果，未改动后端接口/协议、固件、防误触阈值或页面视觉，且未修改任何历史实证目录。
+
+### 1. 本轮产品源码与夹具改动摘要
+
+- **`static/js/smartlamp.js` + `static/js/hub_cloud.js`（B1 / B2）**：
+  - **网络状态与选灯分离（B1）**：`hub_cloud.js` 的 `selectDevice()` 在 `isSyncHalted()`、`isNetworkOffline()` 或 `navigator.onLine === false` 时直接本地拦截选灯并调用 `markNetworkOffline()` 维持离线写锁，不发 `/api/devices/.../select`；`smartlamp.js` 的 `beginDeviceSwitch()` 不再清零 `networkOffline` / `syncRevalidating` / `deviceConflictLock`，改将切换上下文封装为与 `deviceEpoch` 绑定的 `activeDeviceSwitch = { epoch, targetDeviceId, needsRevalidateOnFail }`；选灯失败时，离线态严格维持 `networkOffline=true` 与禁止写入、不重连旧流；恢复/冲突中或网络/5xx 失败时保持 `syncRevalidating=true` 不可写并触发 `startLiveSync({ allowResumeFromHalted: false })` 重新校准权威目标，确认前禁止一切控制/配置/手势写入且恢复后绝不自动重放。
+  - **切换锁与操作代数绑定、联网恢复接管旧切换（B2）**：以 `isDeviceSwitching() => Boolean(activeDeviceSwitch && activeDeviceSwitch.epoch === deviceEpoch)` 取代裸布尔 `deviceSwitching` / `switchingTargetDeviceId`；`markNetworkOffline()`（`offline` 事件）与 `startLiveSync()`（`online` 恢复）均主动取代并清理旧 `activeDeviceSwitch`、推进 `deviceEpoch` 并同步刷新横幅提示；`startLiveSync()` 获取权威目标并完成渲染后解除重校准锁、更新已恢复提示并重建新目标 SSE；迟到的旧 `finishDeviceSwitch(oldEpoch, ...)` 因代数过期直接丢弃，既不覆盖新目标也不清除更新操作的切换锁；保留 401/登出/`pagehide` 停机后 0 重连。
+- **`static/js/client_vision.js`（E1 + 工程质量项 2）**：
+  - **SOS 上传写权限隔离（E1）**：新增单调递增上传令牌 `sosUploadOpSeq` 与 `activeSosUploadToken`，封装 `isSosUploadOwner(op)` 与 `matchesSosSnapshotIdentity(snap, op)`；`clearFailedSosRetry()` 与 `clearFrozenFrameCaches({ clearFailedRetry: true })` 同步吊销所有在途上传写权限；`uploadSosSnapshot()` 在来源过期入口、成功返回和异常分支均严禁覆盖或清空新事件缓存与横幅（仅在 `isSosUploadOwner(myOp)` 为真时写缓存与横幅；409 仅限当前有效 `deviceEpoch` 生效，401 仅限停机或当前拥有者清理）；`#retrySosSnapshotBtn` 仅定向清理匹配自身身份的失效缓存。
+  - **`safeCloseHandsEntry` 统计拆分与异常诊断（质量项 2）**：移除在调用 `close()` 前递增 `retiredHandsClosedCount` 的旧写法，拆分为 `retiredHandsCloseAttemptCount`、`retiredHandsClosingCount`、`retiredHandsClosedCount`（仅同步无异常返回或异步 Promise resolve 后递增）、`retiredHandsCloseFailedCount`（同步 throw 或异步 reject 后递增）、`retiredHandsForceCloseAttemptCount`、`retiredHandsForceClosedCount`、`retiredHandsNoCloseMethodCount` 与 `lastRetiredHandsCloseError`（保留 `{ forced, phase, message, at }` 并输出 `console.warn`，不静默吞错）。
+- **测试夹具稳定性加固（质量项 1，位于新隔离目录 `archive/temp/phase11_rework2_verify_20261220/`）**：
+  - 针对后端 3 秒遥测有效期窗口，改进版 `rework_verify.cjs` 引入 `TelemetryKeeper`（登录完成后发送初始双灯遥测并按 1000 ms 周期保活，场景切亮度时同步更新保活帧）并在 `fixed_orig_r2_r3.cjs` 同步修正登录后发首帧遥测时机；
+  - Edge 启动参数补充防后台节流标志，为 `CDPConn.send`/`eval`/`waitFor` 增加操作步骤标签与分段超时诊断，将双回合真实离线 MediaPipe WASM 拆为独立轮次执行，并追加本轮 B1/B2 全象限、E1 跨会话与同源不同事件返回顺序、`safeCloseHandsEntry` 五模式关闭诊断专项断言。
+
+### 2. B1 / B2 / E1 修前（`c1bc170`）与修后隔离复测实证对照
+
+隔离实证目录：`archive/temp/phase11_rework2_verify_20261220/`（导出全部 146 个跟踪文件至 `work/`；7 份原样复跑脚本 `live_server_harness.py`、`gate.cjs`、`sequence.cjs`、`confirm.cjs`、`expanded.cjs`、`valid_r2_r3.cjs`、`fixed_orig_r1.cjs` 与 `phase11_reaudit_c1bc170_01` 逐字节 SHA256 一致，详见 `copied_files_sha256.json`）。
+
+| 编号 | 缺陷 / 质量项 | 修前（`c1bc170` 复核证据） | 修后（`phase11_rework2_verify_20261220` 实证） | 结论 |
+| :---: | :--- | :--- | :--- | :---: |
+| **B1** | 离线选灯失败提前解除旧目标写锁 | `gate.json`：`offlineUnlocked=true`，离线选灯失败后 `offline=false, write=true`，发出 `POST /api/lamp?v=2&device_id=lamp-main`；`sequencing.json` 中 `lamp-main` 实收 `POWER:1` ×1 | `gate.cjs` & `sequence.cjs`：`offlineUnlocked=false`，离线选灯被拦截且维持 `offline=true, write=false, sync="连接断开"`，电源/配置 POST 均 **0**，双灯 **0**；恢复后 `write=true, sync="SSE 实时"`；`rework_verify.cjs` 额外验证恢复中选灯遇网络异常 / 503 失败后不解锁写入、主动重校准并仅在确认后精准命中权威目标 ×1 | **PASS** |
+| **B2** | 先选灯后恢复联网卡死在“正在切换” | `gate.json` / `sequencing.json`：`stuckAfterOnline=true`，`afterOnline` 已 `id=lamp-b, sync="SSE 实时"` 但 `write=false`、残留“正在切换目标设备至 lamp-b...”，点击电源 0 收包 | `gate.cjs` & `sequence.cjs`：`stuckAfterOnline=false`，恢复后 `id="lamp-b", write=true, sync="SSE 实时", brightness=87`，提示更新为已恢复，迟到选灯放行不污染，点击电源 `lamp-b` 实收 `CMD:3:POWER:0` ×1、`lamp-main` 0；`rework_verify.cjs` 完整覆盖先选后联成功/失败、先联后选与旧回调不清更新锁四路径，以及 401/登出/`pagehide` 0 重连 | **PASS** |
+| **E1** | 旧抓拍上传结果清除新事件重试缓存 | `gate.json`（旧成功）& `sequencing.json`（旧 503）：`staleUploadLostRetry=true`，放行旧结果后 `cached: true → false`，点重试无第 3 次请求 | `gate.cjs` & `sequence.cjs`：`staleUploadLostRetry=false`，放行旧成功/旧 503 后 `cached=true, buttonHidden=false` 完好，第 3 次重试准确复用第 2 份 `event_id` 归档（`state="uploaded", cached=false, buttonHidden=true`）；`rework_verify.cjs` 额外验证跨会话与**同源不同事件** 3 组返回交错（原红图 `red_ratio=0.9899–0.9904, blue_ratio=0`、无重复报警） | **PASS** |
+| **质量 1** | `rework_verify.cjs` 夹具稳定性 | 原版 3 次均出现首帧 3 秒窗口过期或 CDP 30 s 超时 | 改进版 `rework_verify.cjs` **连续两轮独立运行均一次 exit 0**（Run 1：`2m14s`，保活 267 帧 0 错，双回合真 WASM `3.69s / 1.46s`；Run 2：`2m18s`，保活 273 帧 0 错，双回合真 WASM `5.89s / 1.47s`），0 未捕获异常 | **PASS** |
+| **质量 2** | `safeCloseHandsEntry` 统计口径与异常处理 | 先加 `retiredHandsClosedCount` 且空 `catch` 吞掉同步/异步异常 | `handsCloseDiagnostics` 5 场景实测：`created=5, attempt=4, closed=2, failed=2, noClose=1, pending=0, closing=0`；异步 Promise 在 resolve 前 `closed=0, closing=1`、resolve 后 `closed=1, closing=0`；同步/异步失败准确计入 `failed` 并留存 `lastRetiredHandsCloseError`（`phase="sync"/"async"` 及错误消息） | **PASS** |
+
+### 3. 本轮全量门禁、回归与备份记录
+
+1. **原样 Codex 门禁与既有浏览器回归（基于 `archive/temp/phase11_rework2_verify_20261220/work/`）**：
+   - `node gate.cjs`（原样逐字节）：**exit 0**，`failed = { staleUploadLostRetry: false, offlineUnlocked: false, stuckAfterOnline: false }`
+   - `node sequence.cjs`（原样逐字节）：**exit 0**，`failed = { staleUploadLostRetry: false, offlineUnlocked: false, stuckAfterOnline: false }`
+   - `node confirm.cjs`（原样逐字节）：**exit 0**，`unexpected = [false, false, false, false, false]`
+   - `node expanded.cjs`（原样逐字节）：**exit 0**（14/14 跨标签 409 零误写、3D `mismatch` 只读、0 JS 异常；首次连跑时因 `[R1-F]` 100ms 窗口内 3D 轮询抢先进入只读拦截出现单次响应等待超时，独立复跑 47s 内与 `fixed_orig_r1.cjs` 双双一次 exit 0 通过）
+   - `node valid_r2_r3.cjs`（原样逐字节）：**exit 0**，0/180/500 ms 落盘 JPEG 红占比 `0.9901–0.9903`、蓝占比 `0`，真实离线 WASM 5 帧
+   - `node fixed_orig_r1.cjs`（原样逐字节）：**exit 0**，0 JS 异常
+   - `node fixed_orig_r2_r3.cjs`（仅修正登录后发初始遥测时机）：**exit 0**，首帧与质量断言一次通过，0 JS 异常
+   - `node rework_verify.cjs`（稳定版 + 本轮新专项）：**连续 2 轮 exit 0**（`rework_verify_run1.log` / `rework_verify_run2.log`），0 JS 异常
+2. **静态检查与后端全量基线回归**：
+   - `node --check` 5 份前端 JS（`smartlamp.js` / `hub_cloud.js` / `client_vision.js` / `app.js` / `cad_entity_bridge.js`）：**5/5 exit 0**
+   - `git diff --check`：**exit 0**
+   - `.\.venv\Scripts\python.exe scripts/check_project.py`：**exit 0**（无串口，`demo_mode` 可用）
+   - `.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider --tb=short -q -W error::pytest.PytestUnhandledThreadExceptionWarning`：**`134 passed, 11 subtests passed`**（exit 0）
+   - `.\.venv\Scripts\python.exe -m unittest discover -s tests -q`：**`Ran 55 tests / OK`**（exit 0）
+3. **双留存备份轮转与未验证边界**：
+   - 较早的 `SmartLamp_before_phase11_frontend_20261219.zip` 已轮转移入 `archive/backups/`；`backups/` 严格保持最近 2 份：
+     1. `backups/SmartLamp_before_phase11_rework_4fa73df_20261219.zip`
+     2. `backups/SmartLamp_before_phase11_rework2_c1bc170_20261220.zip`（SHA256：`BDB32909DDB05577CE587CD1B2B586D61BA156A181C55083A2C67642BF05224F`）
+   - 本轮仍不涵盖实物上电联调、真人摄像头误报率、公网通知实测与浏览器底层 WASM 长时间多小时内存压测；暂不合入 `main`、不推送、不部署，移交 Codex 再次独立复核。

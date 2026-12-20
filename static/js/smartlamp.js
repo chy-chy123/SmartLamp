@@ -45,14 +45,17 @@
     let toastTimer = null;
     let logCount = 0;
 
-    // 设备切换与防旧响应覆盖控制（FE02 / Phase 1.1 R1）
+    // 设备切换与防旧响应覆盖控制（FE02 / Phase 1.1 R1 + B1/B2 操作绑定）
     let currentDeviceId = null;
     let deviceEpoch = 0;
-    let deviceSwitching = false;
-    let switchingTargetDeviceId = null;
+    let activeDeviceSwitch = null; // { epoch, targetDeviceId, needsRevalidateOnFail }
     let deviceConflictLock = false;
     let controlOpSeq = 0;
     let activeSceneOpToken = 0;
+
+    function isDeviceSwitching() {
+        return Boolean(activeDeviceSwitch && activeDeviceSwitch.epoch === deviceEpoch);
+    }
 
     // 纯本地前端手势演示（FE04：零网络请求、零硬件写入）
     let simulatedGestureTimer = null;
@@ -126,7 +129,7 @@
             ctx.deviceId &&
             ctx.epoch === deviceEpoch &&
             ctx.deviceId === currentDeviceId &&
-            !deviceSwitching &&
+            !isDeviceSwitching() &&
             !deviceConflictLock &&
             !networkOffline &&
             !syncRevalidating &&
@@ -138,6 +141,9 @@
         if (syncHalted) {
             setControlFeedback(`${actionLabel}已拦截：控制台已锁定或暂停同步`, "warn");
             return null;
+        }
+        if (!networkOffline && navigator.onLine === false) {
+            markNetworkOffline();
         }
         if (networkOffline || syncRevalidating) {
             const feedback = networkOffline
@@ -152,7 +158,7 @@
             toast("设备目标正在校准恢复中，请稍候再操作");
             return null;
         }
-        if (deviceSwitching) {
+        if (isDeviceSwitching()) {
             toast("正在切换目标设备，请稍候再操作");
             return null;
         }
@@ -228,8 +234,7 @@
         const recoveryEpoch = deviceEpoch;
         deviceConflictLock = true;
         syncRevalidating = false;
-        deviceSwitching = false;
-        switchingTargetDeviceId = null;
+        activeDeviceSwitch = null;
         cancelPendingDeviceWork({ reason: "conflict_409" });
         closeStream();
         currentDeviceId = null;
@@ -1202,12 +1207,12 @@
             // 网络恢复重新校准期间丢弃旧流的迟到快照
             return null;
         }
-        if (deviceSwitching && switchingTargetDeviceId && state.active_device_id !== switchingTargetDeviceId) {
+        if (isDeviceSwitching() && activeDeviceSwitch.targetDeviceId && state.active_device_id !== activeDeviceSwitch.targetDeviceId) {
             // 切换过渡期忽略旧设备的 SSE/轮询快照（FE02）
             return null;
         }
         const incomingId = state.active_device_id || null;
-        const deviceChangedExternally = Boolean(currentDeviceId && incomingId && currentDeviceId !== incomingId && !deviceSwitching);
+        const deviceChangedExternally = Boolean(currentDeviceId && incomingId && currentDeviceId !== incomingId && !isDeviceSwitching());
         if (deviceChangedExternally) {
             // 外部切换了全局活动设备时，立即清理本页未提交防抖任务、滑块锁与视觉上报源
             deviceEpoch += 1;
@@ -1248,23 +1253,81 @@
         }
     }
 
-    function beginDeviceSwitch(targetDeviceId) {
-        deviceEpoch += 1;
-        deviceConflictLock = false;
+    function markNetworkOffline(customFeedback = null) {
+        if (syncHalted) return;
+        const hadSwitch = Boolean(activeDeviceSwitch);
+        const wasOffline = networkOffline;
+        const wasRevalidating = syncRevalidating;
+        if (hadSwitch || wasRevalidating) {
+            activeDeviceSwitch = null;
+            deviceEpoch += 1;
+        }
+        networkOffline = true;
         syncRevalidating = false;
-        networkOffline = false;
-        deviceSwitching = true;
-        switchingTargetDeviceId = targetDeviceId;
+        clearLiveSyncRetryTimer();
+        clearStreamWatchdog();
+        stopPollingFallback();
+        if (reconnectTimer) {
+            window.clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        if (eventSource) {
+            eventSource.onopen = null;
+            eventSource.onmessage = null;
+            eventSource.onerror = null;
+            eventSource.close();
+            eventSource = null;
+        }
+        if (!wasOffline || hadSwitch) {
+            cancelPendingDeviceWork({ reason: "offline" });
+        }
+        setStreamStatus("offline");
+        if (customFeedback) {
+            setControlFeedback(customFeedback, "warn");
+        } else if (hadSwitch) {
+            setControlFeedback("网络已断开，设备切换已中止，恢复连接并重新确认目标前禁止写入", "warn");
+        }
+    }
+
+    function beginDeviceSwitch(targetDeviceId) {
+        const wasOffline = networkOffline || navigator.onLine === false;
+        const needsRevalidateOnFail = Boolean(wasOffline || syncRevalidating || deviceConflictLock || !currentDeviceId);
+        deviceEpoch += 1;
+        if (wasOffline) {
+            networkOffline = true;
+        }
+        activeDeviceSwitch = {
+            epoch: deviceEpoch,
+            targetDeviceId,
+            needsRevalidateOnFail
+        };
         closeStream();
+        if (networkOffline) {
+            setStreamStatus("offline");
+        }
         cancelPendingDeviceWork({ reason: "device_switch" });
         setControlFeedback(`正在切换目标设备至 ${targetDeviceId}...`, "info");
         return deviceEpoch;
     }
 
-    function finishDeviceSwitch(epoch, nextState = null, ok = true) {
-        if (epoch !== deviceEpoch) return;
-        deviceSwitching = false;
-        switchingTargetDeviceId = null;
+    function finishDeviceSwitch(epoch, nextState = null, ok = true, options = {}) {
+        if (epoch !== deviceEpoch || !activeDeviceSwitch || activeDeviceSwitch.epoch !== epoch) return;
+        const switchCtx = activeDeviceSwitch;
+        activeDeviceSwitch = null;
+        if (syncHalted) return;
+        const currentlyOffline = networkOffline || navigator.onLine === false;
+        if (currentlyOffline) {
+            networkOffline = true;
+            syncRevalidating = false;
+            setStreamStatus("offline");
+            setControlFeedback(
+                ok
+                    ? "网络已离线，切换结果将在恢复连接并重新确认目标后生效"
+                    : "网络已离线，切换设备失败，恢复连接并重新确认目标前禁止写入",
+                "err"
+            );
+            return;
+        }
         if (ok && nextState) {
             deviceConflictLock = false;
             syncRevalidating = false;
@@ -1280,13 +1343,22 @@
             }
             connectStream(syncEpoch);
         } else if (ok) {
-            startLiveSync();
+            startLiveSync({ allowResumeFromHalted: false });
         } else {
-            setControlFeedback("切换设备失败，已保留原状态", "err");
-            if (currentDeviceId) {
-                connectStream(syncEpoch);
+            const mustRevalidate = Boolean(
+                switchCtx.needsRevalidateOnFail ||
+                syncRevalidating ||
+                deviceConflictLock ||
+                options?.revalidate ||
+                !currentDeviceId
+            );
+            if (mustRevalidate) {
+                syncRevalidating = true;
+                setControlFeedback("切换设备失败，正在重新校准当前目标设备...", "err");
+                startLiveSync({ allowResumeFromHalted: false });
             } else {
-                startLiveSync();
+                setControlFeedback("切换设备失败，已保留原状态", "err");
+                connectStream(syncEpoch);
             }
         }
     }
@@ -1408,8 +1480,7 @@
         deviceConflictLock = false;
         closeStream();
         cancelPendingDeviceWork({ reason: "stop_all" });
-        deviceSwitching = false;
-        switchingTargetDeviceId = null;
+        activeDeviceSwitch = null;
         const teardownPromise = window.SmartLampClientVision?.teardownAll?.({
             sendServerReset: notifyServer,
             isUnloading
@@ -2127,11 +2198,23 @@
     async function startLiveSync(options = {}) {
         const { allowResumeFromHalted = true } = options;
         if (syncHalted && !allowResumeFromHalted) return false;
+        const supersededSwitch = activeDeviceSwitch;
+        const needsRecoveryBanner = Boolean(
+            supersededSwitch ||
+            networkOffline ||
+            syncRevalidating ||
+            deviceConflictLock ||
+            /正在切换|重新校准|网络已断开|网络已离线|已中止/.test(lastControlFeedback)
+        );
         syncHalted = false;
         networkOffline = false;
         syncRevalidating = true;
+        activeDeviceSwitch = null;
         closeStream();
         setStreamStatus("connecting");
+        if (supersededSwitch) {
+            setControlFeedback("正在重新校准当前目标设备...", "info");
+        }
         const epoch = syncEpoch;
         let activeDevEpoch = ++deviceEpoch;
         try {
@@ -2148,6 +2231,13 @@
             const renderedEpoch = render(state, { expectedEpoch: activeDevEpoch });
             if (renderedEpoch === null || syncHalted || networkOffline || epoch !== syncEpoch) return false;
             activeDevEpoch = renderedEpoch;
+            if (needsRecoveryBanner) {
+                const confirmedId = state.active_device_id;
+                const banner = supersededSwitch && confirmedId === supersededSwitch.targetDeviceId
+                    ? `已恢复连接并确认切换目标设备：${confirmedId}`
+                    : `已恢复连接，当前目标设备：${confirmedId}`;
+                setControlFeedback(banner, "ok");
+            }
         } catch (error) {
             if (syncHalted || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
             if (error?.status === 401 || String(error?.message || "").includes("authentication required")) return false;
@@ -2178,25 +2268,7 @@
             });
         }
         window.addEventListener("offline", () => {
-            if (syncHalted) return;
-            networkOffline = true;
-            syncRevalidating = false;
-            clearLiveSyncRetryTimer();
-            clearStreamWatchdog();
-            stopPollingFallback();
-            if (reconnectTimer) {
-                window.clearTimeout(reconnectTimer);
-                reconnectTimer = null;
-            }
-            if (eventSource) {
-                eventSource.onopen = null;
-                eventSource.onmessage = null;
-                eventSource.onerror = null;
-                eventSource.close();
-                eventSource = null;
-            }
-            cancelPendingDeviceWork({ reason: "offline" });
-            setStreamStatus("offline");
+            markNetworkOffline();
         });
         window.addEventListener("online", () => {
             if (syncHalted) return;
@@ -2215,6 +2287,7 @@
             startLiveSync,
             closeStream,
             stopAllSync,
+            markNetworkOffline,
             beginDeviceSwitch,
             finishDeviceSwitch,
             assessTelemetryState,
@@ -2226,7 +2299,8 @@
             getLatestState: () => latestState,
             getConfirmedDeviceId: () => currentDeviceId,
             getDeviceEpoch: () => deviceEpoch,
-            isWriteAllowed: () => Boolean(currentDeviceId && !deviceSwitching && !deviceConflictLock && !networkOffline && !syncRevalidating && !syncHalted),
+            isDeviceSwitching,
+            isWriteAllowed: () => Boolean(currentDeviceId && !isDeviceSwitching() && !deviceConflictLock && !networkOffline && !syncRevalidating && !syncHalted),
             isConflictLocked: () => deviceConflictLock,
             isSyncHalted: () => syncHalted,
             isNetworkOffline: () => networkOffline,
