@@ -6,7 +6,15 @@
 
 ---
 
-## 2026-12-20 Phase 1.1 前端六轮独立终审缺陷收口与夹具加固（`frontend-phase11`，待 Codex 最终复核）
+## 2026-12-20 Phase 1.1 双线合流与六轮独立终审全绿收口（已合入 `main`，待按需推送/部署）
+
+基于 `backend@b373609` 与 `frontend-phase11@ea51b1e` 完成全部 Phase 1.1 跨端整改及第六轮独立终审复核（`archive/temp/phase11_reaudit_ea51b1e_01/独立终审复核单.md`，5 项产品缺陷全量定向复测通过，正式建议结束返工），经赤鸢兄拍板已完成本地 `--no-ff` 合流回 `main`（详见 [REPORT_PHASE11_FRONTEND_20261219](docs/REPORT_PHASE11_FRONTEND_20261219.md) 第十一章及合流收口附录；暂未推送远端、未部署）。
+
+- 后端侧（`backend@b373609`）：`app.py`、`backend/api.py`、`backend/cloud_api.py`、`backend/config_store.py`、`backend/gesture_sources.py`、`tests/test_phase11.py`（配置写入目标绑定与手势来源全生命周期隔离）。
+- 前端侧（`frontend-phase11@ea51b1e`）：`static/js/smartlamp.js`、`static/js/hub_cloud.js`、`static/js/client_vision.js`、`hardware/3d_viewer/cad_entity_bridge.js`、`templates/index.html`、`static/css/smartlamp.css`（R1 目标绑定与网络恢复锁、R2 跨标签/硬互斥/严格 `rVFC` 停帧/独立 `Hands` 生命周期、R3 触发时刻不可变原始帧抓拍与重试令牌隔离、选灯导航/弹窗副作用闭环、方案 A+ 新增/重置令牌互斥与重复 ID 双层防误报/自动 ID 幂等复用/焦点陷阱与顶栏四态门控/`pagehide` 停机清密/重置核实序号绑定）。
+- 实证与备份状态：保留全部历史实证目录一字节未动；最新交付隔离目录 `archive/temp/phase11_rework5_verify_20261220/`（18 份 profile/runtime 清理前全目录 0 转储）与 Codex 第六轮独立复核目录 `archive/temp/phase11_reaudit_ea51b1e_01/` 完整留存；`main` 合流前已归档备份 `backups/SmartLamp_before_phase11_merge_50c17e0_20261220.zip`（SHA256 `4F8100F6...`）并完成双留存轮转。
+
+## 2026-12-20 Phase 1.1 前端六轮独立终审缺陷收口与夹具加固（`frontend-phase11@ea51b1e`，已合入 `main`）
 
 基于 `frontend-phase11@22daf1d0` 针对 Codex 独立终审复核单（`archive/temp/phase11_reaudit_22daf1d0_01/独立终审复核单.md`）5 项产品问题（3 项 P1 + 2 项 P2）及 2 处测试夹具缺陷完成定向整改，详见 [REPORT_PHASE11_FRONTEND_20261219](docs/REPORT_PHASE11_FRONTEND_20261219.md) 第十一章。本轮仅改动 `static/js/hub_cloud.js`、`static/js/smartlamp.js`、`templates/index.html`、`static/css/smartlamp.css` 及两份文档，未改动后端、冻结协议、选灯状态机、固件或任何历史实证目录，暂未合入 `main`、未推送、未部署。
 
@@ -214,8 +222,9 @@ SmartLamp/
 | `archive/backups/SmartLamp_before_phase11_rework_4fa73df_20261219.zip` | Phase 1.1 二轮返工改前 `4fa73df` 全量跟踪文件归档（SHA256 `81BEBFB6...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
 | `archive/backups/SmartLamp_before_phase11_rework2_c1bc170_20261220.zip` | Phase 1.1 三轮交错时序整改改前 `c1bc170` 全量跟踪文件归档（SHA256 `BDB32909...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
 | `archive/backups/SmartLamp_before_phase11_rework3_0c06975_20261220.zip` | Phase 1.1 四轮导航与弹窗副作用整改改前 `0c06975` 全量跟踪文件归档（SHA256 `A682C813...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
-| `backups/SmartLamp_before_phase11_rework4_637579b_20261220.zip` | Phase 1.1 五轮新增弹窗方案 A+ 互斥整改改前 `637579b` 全量跟踪文件归档（SHA256 `55BE6D3E...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
-| `backups/SmartLamp_before_phase11_rework5_22daf1d0_20261220.zip` | Phase 1.1 六轮独立终审五项缺陷定向收口改前 `22daf1d0` 全量跟踪文件归档（SHA256 `7F5F1AD7...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `archive/backups/SmartLamp_before_phase11_rework4_637579b_20261220.zip` | Phase 1.1 五轮新增弹窗方案 A+ 互斥整改改前 `637579b` 全量跟踪文件归档（SHA256 `55BE6D3E...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
+| `backups/SmartLamp_before_phase11_rework5_22daf1d0_20261220.zip` | Phase 1.1 六轮独立终审五项缺陷定向收口改前 `22daf1d0` 全量跟踪文件归档（SHA256 `7F5F1AD7...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `backups/SmartLamp_before_phase11_merge_50c17e0_20261220.zip` | Phase 1.1 正式合入 `main` 前基线 `main@50c17e0` 全量跟踪文件归档（SHA256 `4F8100F6...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
 | `archive/backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

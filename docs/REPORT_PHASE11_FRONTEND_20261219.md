@@ -384,3 +384,13 @@
 
 - **改前备份双留存**：改前已将 `frontend-phase11@22daf1d0` 全量跟踪文件归档至 `backups/SmartLamp_before_phase11_rework5_22daf1d0_20261220.zip`（SHA256：`7F5F1AD773688F4F34E0589AD6B88AB0EEED7652372479CA8029DBCFA9CC5B85`），较早的 `SmartLamp_before_phase11_rework3_0c06975_20261220.zip` 已按规移入 `archive/backups/`，`backups/` 严格仅保留最近 2 份。
 - **隔离运行态清理审计**：清理前全隔离目录共统计 `18` 份 `profile_*`、`18` 份 `runtime_*`，实测 `.dmp` 转储数总计 **`0`**（记录于 `disposable_counts.json`），随后已全部清除至 `0` 残留；交由 Codex 复核时仅需参考报告与脱敏 JSON/日志，不直接分发截图。
+
+
+---
+
+## 十二、第六轮独立复核通过与 `main` 主分支正式合流收口（2026-12-20）
+
+- **第六轮独立终审结论**：Codex 对 `frontend-phase11@ea51b1e` 出具 [独立终审复核单](file:///D:/项目/SmartLamp/archive/temp/phase11_reaudit_ea51b1e_01/独立终审复核单.md)，结论明确为**“上轮 5 项产品缺陷全部通过本轮定向复测，建议结束本轮产品返工，交朱鸢兄验收”**（直接逐字段验算 600ms 全量记录及 15s 默认超时分段合并记录，146 项文件与 12 份历史原样夹具 SHA256 全部一致，双灯 0 指令、0 未捕获 JS 异常；不阻断收尾的测试维护备注如 `handlers_complete.cjs` 已如实登记）。
+- **主线合流与备份双留存**：
+  - 合流前已将原 `main@50c17e0` 全量跟踪文件打包备份至 `backups/SmartLamp_before_phase11_merge_50c17e0_20261220.zip`（SHA256：`4F8100F60EA738CBE54455ED5B338FCE05D486208FD03FB57FDF22C0A5DEF850`），较早的 `SmartLamp_before_phase11_rework4_637579b_20261220.zip` 已按双留存规则轮转移入 `archive/backups/`。
+  - 已在本地将 `frontend-phase11@ea51b1e`（完整涵盖 `backend@b373609` 与全部前端六轮收口成果）通过 `--no-ff` 无冲突合入 `main` 主分支（未推送远端、未部署），并在 `main` 主分支完成合流后静态检查、工程自检、`pytest` 与 `unittest` 全量实证复核。
