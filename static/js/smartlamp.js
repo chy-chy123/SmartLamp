@@ -26,6 +26,7 @@
     const dirtyVersions = { mapping: 0, config: 0 };
     const activeSliders = new Set();
     const sliderLockUntil = {};
+    const sliderLockTokens = {};
     const hiddenLogKeys = new Set();
 
     let latestState = null;
@@ -34,17 +35,27 @@
     let fallbackTimer = null;
     let reconnectTimer = null;
     let streamWatchdogTimer = null;
+    let liveSyncRetryTimer = null;
     let pollInFlight = false;
     let streamMode = null;
     let syncEpoch = 0;
+    let syncHalted = false;
+    let networkOffline = false;
+    let syncRevalidating = false;
     let toastTimer = null;
     let logCount = 0;
 
-    // 设备切换与防旧响应覆盖控制（FE02）
+    // 设备切换与防旧响应覆盖控制（FE02 / Phase 1.1 R1 + B1/B2 操作绑定）
     let currentDeviceId = null;
     let deviceEpoch = 0;
-    let deviceSwitching = false;
-    let switchingTargetDeviceId = null;
+    let activeDeviceSwitch = null; // { epoch, targetDeviceId, needsRevalidateOnFail }
+    let deviceConflictLock = false;
+    let controlOpSeq = 0;
+    let activeSceneOpToken = 0;
+
+    function isDeviceSwitching() {
+        return Boolean(activeDeviceSwitch && activeDeviceSwitch.epoch === deviceEpoch);
+    }
 
     // 纯本地前端手势演示（FE04：零网络请求、零硬件写入）
     let simulatedGestureTimer = null;
@@ -60,7 +71,6 @@
     let lastCameraReady = null;
     let lastLoadedSnapshotUrl = null;
     let lastControlFeedback = "";
-    let legacyLampRejectsDeviceId = false;
 
     function toast(message) {
         const node = $("#toast");
@@ -113,50 +123,188 @@
         return requestJson(url, { method: "POST", body: JSON.stringify(payload) });
     }
 
-    function handleDeviceMismatch409(body) {
-        deviceEpoch += 1;
-        cancelPendingDeviceWork();
-        closeStream();
-        setControlFeedback("设备选择已变化（409），已刷新当前目标状态", "warn");
-        toast("设备选择已变化（409），已取消本次控制并刷新当前目标");
-        if (body?.state) {
-            render(body.state);
-            connectStream(syncEpoch);
-        } else {
-            startLiveSync();
+    function isWriteContextValid(ctx) {
+        return Boolean(
+            ctx &&
+            ctx.deviceId &&
+            ctx.epoch === deviceEpoch &&
+            ctx.deviceId === currentDeviceId &&
+            !isDeviceSwitching() &&
+            !deviceConflictLock &&
+            !networkOffline &&
+            !syncRevalidating &&
+            !syncHalted
+        );
+    }
+
+    function captureWriteContext(actionLabel = "控制操作") {
+        if (syncHalted) {
+            setControlFeedback(`${actionLabel}已拦截：控制台已锁定或暂停同步`, "warn");
+            return null;
+        }
+        if (!networkOffline && navigator.onLine === false) {
+            markNetworkOffline();
+        }
+        if (networkOffline || syncRevalidating) {
+            const feedback = networkOffline
+                ? `${actionLabel}已拦截：网络已断开，恢复并重新确认目标设备前禁止写入`
+                : `${actionLabel}已拦截：正在重新校准目标设备，确认前禁止写入`;
+            setControlFeedback(feedback, "warn");
+            toast(networkOffline ? "当前网络已离线，恢复并确认目标设备前禁止写入" : "正在重新校准目标设备，请稍候再操作");
+            return null;
+        }
+        if (deviceConflictLock) {
+            setControlFeedback(`${actionLabel}已拦截：目标设备冲突恢复中，请稍候`, "warn");
+            toast("设备目标正在校准恢复中，请稍候再操作");
+            return null;
+        }
+        if (isDeviceSwitching()) {
+            toast("正在切换目标设备，请稍候再操作");
+            return null;
+        }
+        if (!currentDeviceId) {
+            setControlFeedback(`${actionLabel}已拦截：尚未确认当前目标设备`, "warn");
+            toast("尚未确认目标设备，已禁止设备写入");
+            return null;
+        }
+        return {
+            deviceId: currentDeviceId,
+            epoch: deviceEpoch,
+            opToken: ++controlOpSeq
+        };
+    }
+
+    function withBoundDeviceQuery(url, deviceId, includeV2 = true) {
+        const sep = url.includes("?") ? "&" : "?";
+        const parts = [];
+        if (includeV2 && !/[?&]v=2(?:&|$)/.test(url)) {
+            parts.push("v=2");
+        }
+        if (deviceId) {
+            parts.push(`device_id=${encodeURIComponent(deviceId)}`);
+        }
+        return parts.length ? `${url}${sep}${parts.join("&")}` : url;
+    }
+
+    function lockSlider(id, durationMs, token) {
+        sliderLockUntil[id] = Date.now() + durationMs;
+        sliderLockTokens[id] = token;
+    }
+
+    function releaseSliderLock(id, token, graceMs = 0) {
+        if (sliderLockTokens[id] !== token) return;
+        sliderLockUntil[id] = graceMs > 0 ? Date.now() + graceMs : 0;
+        if (graceMs <= 0) {
+            delete sliderLockTokens[id];
         }
     }
 
-    // 统一控制写请求：附带当前已确认 device_id，兼容旧版 /api/lamp 400 白名单，准确处理 409 与 502/503/504
-    async function postControl(url, payload, actionName, epoch = deviceEpoch) {
-        const isLampEndpoint = url.startsWith("/api/lamp");
-        const targetUrl = url.includes("?") ? url : `${url}?v=2`;
-        const send = (includeDeviceId) => {
-            const body = { ...payload };
-            if (includeDeviceId && currentDeviceId) {
-                body.device_id = currentDeviceId;
-            }
-            return post(targetUrl, body);
-        };
+    async function recoverAfterConflict409(recoveryEpoch, recoverySyncEpoch, fallbackState = null, recoveredBanner = null) {
         try {
-            const includeId = !(isLampEndpoint && legacyLampRejectsDeviceId);
-            return await send(includeId);
-        } catch (error) {
-            if (
-                isLampEndpoint &&
-                !legacyLampRejectsDeviceId &&
-                error?.status === 400 &&
-                String(error?.message || "").includes("valid lamp fields")
-            ) {
-                legacyLampRejectsDeviceId = true;
-                return await send(false);
+            const fresh = await requestJson(stateUrl);
+            if (syncHalted || networkOffline || recoveryEpoch !== deviceEpoch || recoverySyncEpoch !== syncEpoch) return;
+            if (fresh && fresh.active_device_id) {
+                deviceConflictLock = false;
+                syncRevalidating = false;
+                const renderedEpoch = render(fresh, { expectedEpoch: recoveryEpoch });
+                if (renderedEpoch === null || syncHalted || networkOffline || recoverySyncEpoch !== syncEpoch) return;
+                setControlFeedback(recoveredBanner || "设备选择已变化（409），已刷新当前目标状态", "warn");
+                connectStream(recoverySyncEpoch);
+                return;
             }
+            setControlFeedback("设备冲突恢复未获得有效目标，请重新选灯", "err");
+        } catch (err) {
+            if (syncHalted || recoveryEpoch !== deviceEpoch || recoverySyncEpoch !== syncEpoch) return;
+            if (err?.status === 401) return;
+            if (fallbackState?.active_device_id) {
+                setControlFeedback("设备选择已变化（409），刷新新目标失败，请检查网络后重试", "err");
+            } else {
+                setControlFeedback("设备选择已变化（409），刷新当前目标失败", "err");
+            }
+            console.warn("[SmartLamp] 409 conflict recovery failed:", err);
+        }
+    }
+
+    function handleDeviceMismatch409(body, expectedEpoch = null, customBanner = null) {
+        // 丢弃已过期旧代数的迟到 409，绝不中断当前已切好的新设备连接
+        if (expectedEpoch !== null && expectedEpoch !== deviceEpoch) {
+            return;
+        }
+        deviceEpoch += 1;
+        const recoveryEpoch = deviceEpoch;
+        deviceConflictLock = true;
+        syncRevalidating = false;
+        activeDeviceSwitch = null;
+        cancelPendingDeviceWork({ reason: "conflict_409" });
+        closeStream();
+        currentDeviceId = null;
+        const recoverySyncEpoch = syncEpoch;
+        const bannerText = customBanner || "设备选择已变化（409），已取消本次操作并正在刷新目标...";
+        const recoveredBanner = customBanner
+            ? `${customBanner}；已刷新当前目标状态`
+            : "设备选择已变化（409），已刷新当前目标状态";
+        setControlFeedback(bannerText, "warn");
+        toast(customBanner || "设备选择已变化（409），已取消本次操作并刷新当前目标");
+        recoverAfterConflict409(recoveryEpoch, recoverySyncEpoch, body?.state || null, recoveredBanner);
+    }
+
+    // 统一配置写请求（R1：/api/vision/config 与 /api/config 强制绑定 ?v=2&device_id=...，区分配置保存与部分生效）
+    async function postBoundConfig(url, payload, actionName, ctx) {
+        if (!isWriteContextValid(ctx)) {
+            const err = new Error("当前设备状态已变化，已中止配置写入");
+            err._blockedLocally = true;
+            throw err;
+        }
+        const targetUrl = withBoundDeviceQuery(url, ctx.deviceId, true);
+        try {
+            return await post(targetUrl, payload);
+        } catch (error) {
             if (error?.status === 409) {
-                handleDeviceMismatch409(error.body);
+                handleDeviceMismatch409(error.body, ctx.epoch);
+                error._handled409 = true;
                 throw error;
             }
-            if (error?.body?.state && epoch === deviceEpoch) {
-                render(error.body.state, { expectedEpoch: epoch });
+            if (ctx.epoch !== deviceEpoch) {
+                error._staleEpoch = true;
+                throw error;
+            }
+            if (error?.body?.state) {
+                render(error.body.state, { expectedEpoch: ctx.epoch });
+            }
+            if (error?.body?.result?.status) {
+                const devFb = describeCommandFeedback(error.body, actionName);
+                const partialText = `配置已保存（部分生效）：${devFb.text}，请核对最新配置与遥测`;
+                setControlFeedback(partialText, devFb.level === "err" ? "err" : "warn");
+                toast(partialText);
+                error._feedbackHandled = true;
+            }
+            throw error;
+        }
+    }
+
+    // 统一控制写请求（R1：强制附带当前已确认 device_id，无任何去 ID 降级重试）
+    async function postControl(url, payload, actionName, ctx, options = {}) {
+        if (!isWriteContextValid(ctx)) {
+            const err = new Error("当前设备状态已变化，已中止控制指令");
+            err._blockedLocally = true;
+            throw err;
+        }
+        const targetUrl = withBoundDeviceQuery(url, ctx.deviceId, true);
+        const body = { ...payload, device_id: ctx.deviceId };
+        try {
+            return await post(targetUrl, body);
+        } catch (error) {
+            if (error?.status === 409) {
+                handleDeviceMismatch409(error.body, ctx.epoch, options.partial409Banner || null);
+                error._handled409 = true;
+                throw error;
+            }
+            if (ctx.epoch !== deviceEpoch) {
+                error._staleEpoch = true;
+                throw error;
+            }
+            if (error?.body?.state) {
+                render(error.body.state, { expectedEpoch: ctx.epoch });
             }
             if (error?.body?.result?.status) {
                 const fb = describeCommandFeedback(error.body, actionName);
@@ -170,7 +318,7 @@
 
     function reportError(error) {
         console.error("[SmartLamp]", error);
-        if (error?._feedbackHandled || error?.status === 409) return;
+        if (error?._feedbackHandled || error?._handled409 || error?._blockedLocally || error?._staleEpoch || error?.status === 409) return;
         const msg = error?.message || "操作失败";
         setControlFeedback(`失败：${msg}`, "err");
         toast(msg);
@@ -234,6 +382,7 @@
         activeSliders.clear();
         Object.keys(sliderLockUntil).forEach((k) => {
             sliderLockUntil[k] = 0;
+            delete sliderLockTokens[k];
         });
     }
 
@@ -1044,23 +1193,30 @@
     }
 
     function render(state, options = {}) {
-        if (!state) return;
-        if ("quality" in state) {
-            legacyLampRejectsDeviceId = false;
-        }
+        if (!state) return null;
         const { expectedEpoch = null } = options;
         if (expectedEpoch !== null && expectedEpoch !== deviceEpoch) {
-            // 丢弃切灯前在途请求的迟到响应（FE02）
-            return;
+            // 丢弃切灯前在途请求的迟到响应（FE02 / R1）
+            return null;
         }
-        if (deviceSwitching && switchingTargetDeviceId && state.active_device_id !== switchingTargetDeviceId) {
+        if (deviceConflictLock && expectedEpoch === null) {
+            // 409 恢复期间丢弃旧 SSE/轮询的迟到快照
+            return null;
+        }
+        if (syncRevalidating && expectedEpoch === null) {
+            // 网络恢复重新校准期间丢弃旧流的迟到快照
+            return null;
+        }
+        if (isDeviceSwitching() && activeDeviceSwitch.targetDeviceId && state.active_device_id !== activeDeviceSwitch.targetDeviceId) {
             // 切换过渡期忽略旧设备的 SSE/轮询快照（FE02）
-            return;
+            return null;
         }
         const incomingId = state.active_device_id || null;
-        if (currentDeviceId && incomingId && currentDeviceId !== incomingId && !deviceSwitching) {
-            // 外部切换了全局活动设备时，立即清理本页未提交防抖任务与滑块锁
-            cancelPendingDeviceWork();
+        const deviceChangedExternally = Boolean(currentDeviceId && incomingId && currentDeviceId !== incomingId && !isDeviceSwitching());
+        if (deviceChangedExternally) {
+            // 外部切换了全局活动设备时，立即清理本页未提交防抖任务、滑块锁与视觉上报源
+            deviceEpoch += 1;
+            cancelPendingDeviceWork({ reason: "device_changed" });
         }
         currentDeviceId = incomingId;
         latestState = state;
@@ -1073,47 +1229,272 @@
         drawChart(state.telemetry_history || [], state.lamp, telState);
         syncConfigFieldsFromState(state);
         window.dispatchEvent(new CustomEvent("smartlamp:state", { detail: state }));
+        return deviceEpoch;
     }
 
-    function cancelPendingDeviceWork() {
+    function cancelPendingDeviceWork(options = {}) {
+        const { reason = "cancel" } = options;
         if (sceneDebounceTimer) {
             window.clearTimeout(sceneDebounceTimer);
             sceneDebounceTimer = null;
         }
         pendingScene = null;
+        sceneRequestInFlight = false;
+        activeSceneOpToken += 1;
+        $$(".scene-btn").forEach((item) => { item.disabled = false; });
         clearSliderLocks();
         stopGestureSimulation();
-        window.SmartLampClientVision?.stopManualControls?.(false);
+        if (reason === "conflict_409") {
+            window.SmartLampClientVision?.onDeviceConflict409?.();
+        } else if (reason === "device_switch" || reason === "device_changed") {
+            window.SmartLampClientVision?.onDeviceChanged?.({ sendServerReset: reason === "device_switch" });
+        } else {
+            window.SmartLampClientVision?.stopManualControls?.(false);
+        }
+    }
+
+    function markNetworkOffline(customFeedback = null) {
+        if (syncHalted) return;
+        const hadSwitch = Boolean(activeDeviceSwitch);
+        const wasOffline = networkOffline;
+        const wasRevalidating = syncRevalidating;
+        if (hadSwitch || wasRevalidating) {
+            activeDeviceSwitch = null;
+            deviceEpoch += 1;
+        }
+        networkOffline = true;
+        syncRevalidating = false;
+        clearLiveSyncRetryTimer();
+        clearStreamWatchdog();
+        stopPollingFallback();
+        if (reconnectTimer) {
+            window.clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        if (eventSource) {
+            eventSource.onopen = null;
+            eventSource.onmessage = null;
+            eventSource.onerror = null;
+            eventSource.close();
+            eventSource = null;
+        }
+        if (!wasOffline || hadSwitch) {
+            cancelPendingDeviceWork({ reason: "offline" });
+        }
+        setStreamStatus("offline");
+        if (customFeedback) {
+            setControlFeedback(customFeedback, "warn");
+        } else if (hadSwitch) {
+            setControlFeedback("网络已断开，设备切换已中止，恢复连接并重新确认目标前禁止写入", "warn");
+        }
     }
 
     function beginDeviceSwitch(targetDeviceId) {
+        const wasOffline = networkOffline || navigator.onLine === false;
+        const needsRevalidateOnFail = Boolean(wasOffline || syncRevalidating || deviceConflictLock || !currentDeviceId);
         deviceEpoch += 1;
-        deviceSwitching = true;
-        switchingTargetDeviceId = targetDeviceId;
+        if (wasOffline) {
+            networkOffline = true;
+        }
+        activeDeviceSwitch = {
+            epoch: deviceEpoch,
+            targetDeviceId,
+            needsRevalidateOnFail
+        };
         closeStream();
-        cancelPendingDeviceWork();
+        if (networkOffline) {
+            setStreamStatus("offline");
+        }
+        cancelPendingDeviceWork({ reason: "device_switch" });
         setControlFeedback(`正在切换目标设备至 ${targetDeviceId}...`, "info");
         return deviceEpoch;
     }
 
-    function finishDeviceSwitch(epoch, nextState = null, ok = true) {
-        if (epoch !== deviceEpoch) return;
-        deviceSwitching = false;
-        switchingTargetDeviceId = null;
+    function finishDeviceSwitch(epoch, nextState = null, ok = true, options = {}) {
+        if (epoch !== deviceEpoch || !activeDeviceSwitch || activeDeviceSwitch.epoch !== epoch) {
+            return {
+                status: "stale",
+                accepted: false,
+                stale: true,
+                reason: "stale",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
+        }
+        const switchCtx = activeDeviceSwitch;
+        activeDeviceSwitch = null;
+        if (syncHalted) {
+            return {
+                status: "halted",
+                accepted: false,
+                stale: false,
+                reason: "halted",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
+        }
+        const currentlyOffline = networkOffline || navigator.onLine === false;
+        if (currentlyOffline) {
+            networkOffline = true;
+            syncRevalidating = false;
+            setStreamStatus("offline");
+            setControlFeedback(
+                ok
+                    ? "网络已离线，切换结果将在恢复连接并重新确认目标后生效"
+                    : "网络已离线，切换设备失败，恢复连接并重新确认目标前禁止写入",
+                "err"
+            );
+            return {
+                status: "offline",
+                accepted: false,
+                stale: false,
+                reason: "offline",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
+        }
         if (ok && nextState) {
-            render(nextState, { expectedEpoch: epoch });
-            setControlFeedback(`已切换目标设备：${nextState.active_device_id || ""}`, "ok");
+            const nextTargetId = nextState.active_device_id || null;
+            if (!nextTargetId || (switchCtx.targetDeviceId && nextTargetId !== switchCtx.targetDeviceId)) {
+                syncRevalidating = true;
+                setControlFeedback("切换目标结果不一致，正在重新校准当前目标设备...", "err");
+                const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+                return {
+                    status: "revalidating",
+                    accepted: false,
+                    stale: false,
+                    reason: "target_mismatch",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise
+                };
+            }
+            deviceConflictLock = false;
+            syncRevalidating = false;
+            networkOffline = false;
+            const committedEpoch = render(nextState, { expectedEpoch: epoch });
+            if (committedEpoch === null) {
+                if (syncHalted) {
+                    return {
+                        status: "halted",
+                        accepted: false,
+                        stale: false,
+                        reason: "halted",
+                        epoch: deviceEpoch,
+                        deviceId: currentDeviceId,
+                        revalidatePromise: null
+                    };
+                }
+                if (networkOffline) {
+                    return {
+                        status: "offline",
+                        accepted: false,
+                        stale: false,
+                        reason: "offline",
+                        epoch: deviceEpoch,
+                        deviceId: currentDeviceId,
+                        revalidatePromise: null
+                    };
+                }
+                syncRevalidating = true;
+                setControlFeedback("目标状态未生效，正在重新校准当前目标设备...", "err");
+                const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+                return {
+                    status: "revalidating",
+                    accepted: false,
+                    stale: false,
+                    reason: "render_rejected",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise
+                };
+            }
+            if (
+                syncHalted ||
+                networkOffline ||
+                syncRevalidating ||
+                deviceConflictLock ||
+                isDeviceSwitching() ||
+                committedEpoch !== deviceEpoch ||
+                currentDeviceId !== nextTargetId
+            ) {
+                const status = syncHalted ? "halted" : (networkOffline ? "offline" : "stale");
+                return {
+                    status,
+                    accepted: false,
+                    stale: status === "stale",
+                    reason: status === "stale" ? "superseded_during_commit" : status,
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise: null
+                };
+            }
+            const activeEpoch = committedEpoch;
+            setControlFeedback(`已切换目标设备：${nextTargetId}`, "ok");
             if (!("quality" in nextState)) {
-                requestJson(stateUrl).then((fresh) => {
-                    if (epoch === deviceEpoch) render(fresh, { expectedEpoch: epoch });
+                const targetId = nextTargetId || currentDeviceId;
+                requestJson(withBoundDeviceQuery(stateUrl, targetId, true)).then((fresh) => {
+                    if (activeEpoch === deviceEpoch) render(fresh, { expectedEpoch: activeEpoch });
                 }).catch(() => {});
             }
             connectStream(syncEpoch);
+            return {
+                status: "committed",
+                accepted: true,
+                stale: false,
+                reason: "committed",
+                epoch: activeEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
         } else if (ok) {
-            startLiveSync();
+            const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+            return {
+                status: "revalidating",
+                accepted: false,
+                stale: false,
+                reason: "revalidating",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise
+            };
         } else {
-            setControlFeedback("切换设备失败，已保留原状态", "err");
-            connectStream(syncEpoch);
+            const mustRevalidate = Boolean(
+                switchCtx.needsRevalidateOnFail ||
+                syncRevalidating ||
+                deviceConflictLock ||
+                options?.revalidate ||
+                !currentDeviceId
+            );
+            if (mustRevalidate) {
+                syncRevalidating = true;
+                setControlFeedback("切换设备失败，正在重新校准当前目标设备...", "err");
+                const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+                return {
+                    status: "failed",
+                    accepted: false,
+                    stale: false,
+                    reason: "failed_revalidating",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise
+                };
+            } else {
+                setControlFeedback("切换设备失败，已保留原状态", "err");
+                connectStream(syncEpoch);
+                return {
+                    status: "failed",
+                    accepted: false,
+                    stale: false,
+                    reason: "failed_retained",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise: null
+                };
+            }
         }
     }
 
@@ -1125,18 +1506,22 @@
     }
 
     async function pollOnce(epoch = syncEpoch) {
-        if (pollInFlight || epoch !== syncEpoch) return;
+        if (pollInFlight || syncHalted || networkOffline || syncRevalidating || epoch !== syncEpoch || deviceConflictLock) return;
+        const pollDeviceEpoch = deviceEpoch;
+        const pollTargetId = currentDeviceId;
+        const targetUrl = pollTargetId ? withBoundDeviceQuery(stateUrl, pollTargetId, true) : stateUrl;
         pollInFlight = true;
         try {
-            const result = await requestJson(stateUrl);
-        if (result && typeof result === "object") {
-            legacyLampRejectsDeviceId = !("quality" in result);
-        }
-            if (epoch !== syncEpoch) return;
-            render(result);
+            const result = await requestJson(targetUrl);
+            if (syncHalted || networkOffline || syncRevalidating || epoch !== syncEpoch || pollDeviceEpoch !== deviceEpoch) return;
+            render(result, { expectedEpoch: pollDeviceEpoch });
             if (streamMode !== "sse") setStreamStatus("polling");
         } catch (error) {
-            if (epoch !== syncEpoch) return;
+            if (syncHalted || networkOffline || epoch !== syncEpoch) return;
+            if (error?.status === 409) {
+                handleDeviceMismatch409(error.body, pollDeviceEpoch);
+                return;
+            }
             if (streamMode !== "sse") setStreamStatus("offline");
             console.warn("[SmartLamp] polling fallback failed", error);
         } finally {
@@ -1184,9 +1569,27 @@
         }, 3500);
     }
 
+    function clearLiveSyncRetryTimer() {
+        if (liveSyncRetryTimer) {
+            window.clearTimeout(liveSyncRetryTimer);
+            liveSyncRetryTimer = null;
+        }
+    }
+
+    function scheduleLiveSyncRetry(epoch, devEpoch, delayMs = 1500) {
+        if (syncHalted || networkOffline || epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
+        clearLiveSyncRetryTimer();
+        liveSyncRetryTimer = window.setTimeout(() => {
+            liveSyncRetryTimer = null;
+            if (syncHalted || networkOffline || epoch !== syncEpoch || devEpoch !== deviceEpoch) return;
+            startLiveSync({ allowResumeFromHalted: false });
+        }, delayMs);
+    }
+
     // FE05：closeStream 统一关闭 SSE、看门狗、重连与轮询兜底定时器
     function closeStream() {
         syncEpoch += 1;
+        clearLiveSyncRetryTimer();
         clearStreamWatchdog();
         stopPollingFallback();
         if (reconnectTimer) {
@@ -1205,17 +1608,27 @@
 
     function stopAllSync(options = {}) {
         const { notifyServer = false, isUnloading = false } = options;
+        syncHalted = true;
+        networkOffline = false;
+        syncRevalidating = false;
+        deviceEpoch += 1;
+        deviceConflictLock = false;
         closeStream();
-        cancelPendingDeviceWork();
-        deviceSwitching = false;
-        switchingTargetDeviceId = null;
-        window.SmartLampClientVision?.teardownAll?.({
+        cancelPendingDeviceWork({ reason: "stop_all" });
+        activeDeviceSwitch = null;
+        const teardownPromise = window.SmartLampClientVision?.teardownAll?.({
             sendServerReset: notifyServer,
             isUnloading
         });
+        currentDeviceId = null;
+        window.dispatchEvent(new CustomEvent("smartlamp:sync-halted", {
+            detail: { isUnloading: Boolean(isUnloading) }
+        }));
+        return teardownPromise;
     }
 
     function connectStream(epoch = syncEpoch) {
+        clearLiveSyncRetryTimer();
         clearStreamWatchdog();
         stopPollingFallback();
         if (reconnectTimer) {
@@ -1229,7 +1642,7 @@
             eventSource.close();
             eventSource = null;
         }
-        if (epoch !== syncEpoch) return;
+        if (syncHalted || networkOffline || syncRevalidating || epoch !== syncEpoch) return;
         if (!window.EventSource) {
             startPollingFallback(epoch);
             return;
@@ -1339,41 +1752,67 @@
         }
     }
 
-    async function applySceneSelection(scene, expectedEpoch = deviceEpoch) {
-        if (!SCENES[scene] || expectedEpoch !== deviceEpoch || deviceSwitching) return;
-        if (sceneRequestInFlight) {
-            pendingScene = scene;
+    async function applySceneSelection(scene, ctx) {
+        if (!SCENES[scene] || !isWriteContextValid(ctx)) {
+            if (latestState) {
+                syncActiveScene(latestState.lamp, assessTelemetryState(latestState).kind !== "awaiting_telemetry");
+            }
             return;
         }
+        if (sceneRequestInFlight) {
+            pendingScene = { scene, ctx };
+            return;
+        }
+        const sceneOpToken = ++activeSceneOpToken;
         sceneRequestInFlight = true;
         $$(".scene-btn").forEach((item) => { item.disabled = true; });
+        let configStepSucceeded = false;
         try {
             if (scene === "auto_eye") {
-                await post("/api/vision/config", { interaction_mode: "auto" });
+                await postBoundConfig("/api/vision/config", { interaction_mode: "auto" }, "场景模式配置", ctx);
+                configStepSucceeded = true;
             } else if (latestState?.vision?.interaction_mode === "auto") {
-                await post("/api/vision/config", { interaction_mode: "manual" });
+                await postBoundConfig("/api/vision/config", { interaction_mode: "manual" }, "场景模式配置", ctx);
+                configStepSucceeded = true;
             }
-            if (expectedEpoch !== deviceEpoch) return;
-            const result = await postControl("/api/lamp", SCENES[scene], "场景切换", expectedEpoch);
-            if (expectedEpoch !== deviceEpoch) return;
-            render(result.state, { expectedEpoch });
+            if (!isWriteContextValid(ctx)) {
+                if (configStepSucceeded) {
+                    const partialMsg = "部分生效：模式配置已保存，但目标设备已变化，已中止后续场景控制（未自动重放）";
+                    setControlFeedback(partialMsg, "warn");
+                    toast(partialMsg);
+                }
+                return;
+            }
+            const result = await postControl("/api/lamp", SCENES[scene], "场景切换", ctx, {
+                partial409Banner: configStepSucceeded
+                    ? "部分生效：模式配置已保存，但后续场景控制因设备变化（409）被中止，未自动重放"
+                    : null
+            });
+            if (ctx.epoch !== deviceEpoch) return;
+            render(result.state, { expectedEpoch: ctx.epoch });
             const fb = describeCommandFeedback(result, "场景切换");
             setControlFeedback(fb.text, fb.level);
             toast(fb.text);
         } catch (error) {
-            if (expectedEpoch === deviceEpoch) {
+            if (error?._handled409 && configStepSucceeded) {
+                const partial409 = "部分生效：模式配置已保存，但后续场景控制因设备变化（409）被中止，未自动重放";
+                setControlFeedback(partial409, "warn");
+                toast(partial409);
+            } else if (ctx.epoch === deviceEpoch) {
                 reportError(error);
                 if (latestState) syncActiveScene(latestState.lamp, assessTelemetryState(latestState).kind !== "awaiting_telemetry");
             }
         } finally {
-            sceneRequestInFlight = false;
-            $$(".scene-btn").forEach((item) => { item.disabled = false; });
-            if (expectedEpoch === deviceEpoch && !deviceSwitching && pendingScene && pendingScene !== scene) {
-                const nextScene = pendingScene;
-                pendingScene = null;
-                applySceneSelection(nextScene, expectedEpoch);
-            } else {
-                pendingScene = null;
+            if (sceneOpToken === activeSceneOpToken) {
+                sceneRequestInFlight = false;
+                $$(".scene-btn").forEach((item) => { item.disabled = false; });
+                if (pendingScene && isWriteContextValid(pendingScene.ctx) && pendingScene.scene !== scene) {
+                    const next = pendingScene;
+                    pendingScene = null;
+                    applySceneSelection(next.scene, next.ctx);
+                } else {
+                    pendingScene = null;
+                }
             }
         }
     }
@@ -1385,7 +1824,7 @@
         ["pointerdown", "mousedown", "touchstart", "focus"].forEach((evt) => slider.addEventListener(evt, engage));
         ["pointerup", "mouseup", "touchend", "touchcancel", "blur"].forEach((evt) => slider.addEventListener(evt, release));
         slider.addEventListener("input", () => {
-            sliderLockUntil[id] = Date.now() + 900;
+            lockSlider(id, 900, ++controlOpSeq);
             updateControlLabels();
             if (id === "brightSlider" || id === "cctSlider") {
                 const power = latestState ? Boolean(latestState.lamp.power) : true;
@@ -1398,12 +1837,12 @@
         });
     }
 
-    function guardWritable() {
-        if (deviceSwitching) {
-            toast("正在切换目标设备，请稍候再操作");
-            return false;
-        }
-        return true;
+    function restoreAutoLuxCheckbox() {
+        const toggle = $("#autoLuxToggle");
+        if (!toggle || !latestState) return;
+        const tel = assessTelemetryState(latestState);
+        const awaitingFirst = tel.kind === "awaiting_telemetry" || tel.kind === "offline";
+        toggle.checked = !awaitingFirst && (latestState.lamp?.mode === "AUTO" || latestState.lamp?.mode === "FOCUS");
     }
 
     function bindControls() {
@@ -1420,152 +1859,230 @@
         $("#minConfSlider")?.addEventListener("input", updateControlLabels);
 
         $("#brightSlider")?.addEventListener("change", async () => {
-            if (!guardWritable()) return;
-            const epoch = deviceEpoch;
-            sliderLockUntil.brightSlider = Date.now() + 1400;
+            const ctx = captureWriteContext("亮度调节");
+            if (!ctx) return;
+            lockSlider("brightSlider", 1400, ctx.opToken);
+            let configStepSucceeded = false;
+            let succeeded = false;
             try {
                 if (latestState?.vision?.interaction_mode === "auto") {
-                    await post("/api/vision/config", { interaction_mode: "manual" });
+                    await postBoundConfig("/api/vision/config", { interaction_mode: "manual" }, "退出自动模式配置", ctx);
+                    configStepSucceeded = true;
                 }
-                if (epoch !== deviceEpoch) return;
-                const result = await postControl("/api/lamp", { brightness: Number($("#brightSlider").value) }, "亮度调节", epoch);
-                if (epoch !== deviceEpoch) return;
-                sliderLockUntil.brightSlider = Date.now() + 200;
-                render(result.state, { expectedEpoch: epoch });
+                if (!isWriteContextValid(ctx)) {
+                    if (configStepSucceeded) {
+                        const partialMsg = "部分生效：已保存退出自动模式配置，但目标设备已变化，已中止亮度调节（未自动重放）";
+                        setControlFeedback(partialMsg, "warn");
+                        toast(partialMsg);
+                    }
+                    return;
+                }
+                const result = await postControl("/api/lamp", { brightness: Number($("#brightSlider").value) }, "亮度调节", ctx, {
+                    partial409Banner: configStepSucceeded
+                        ? "部分生效：已保存退出自动模式配置，但后续亮度调节因设备变化（409）被中止，未自动重放"
+                        : null
+                });
+                if (ctx.epoch !== deviceEpoch) return;
+                succeeded = true;
+                releaseSliderLock("brightSlider", ctx.opToken, 200);
+                render(result.state, { expectedEpoch: ctx.epoch });
                 const fb = describeCommandFeedback(result, "亮度调节");
                 setControlFeedback(fb.text, fb.level);
             } catch (error) {
-                sliderLockUntil.brightSlider = 0;
-                if (epoch === deviceEpoch) reportError(error);
+                if (error?._handled409 && configStepSucceeded) {
+                    const partial409 = "部分生效：已保存退出自动模式配置，但后续亮度调节因设备变化（409）被中止，未自动重放";
+                    setControlFeedback(partial409, "warn");
+                    toast(partial409);
+                } else if (ctx.epoch === deviceEpoch) {
+                    reportError(error);
+                }
+            } finally {
+                if (!succeeded) {
+                    releaseSliderLock("brightSlider", ctx.opToken, 0);
+                }
             }
         });
 
         $("#cctSlider")?.addEventListener("change", async () => {
-            if (!guardWritable()) return;
-            const epoch = deviceEpoch;
-            sliderLockUntil.cctSlider = Date.now() + 1400;
+            const ctx = captureWriteContext("色温调节");
+            if (!ctx) return;
+            lockSlider("cctSlider", 1400, ctx.opToken);
+            let succeeded = false;
             try {
-                const result = await postControl("/api/lamp", { cct: Number($("#cctSlider").value) }, "色温调节", epoch);
-                if (epoch !== deviceEpoch) return;
-                sliderLockUntil.cctSlider = Date.now() + 200;
-                render(result.state, { expectedEpoch: epoch });
+                const result = await postControl("/api/lamp", { cct: Number($("#cctSlider").value) }, "色温调节", ctx);
+                if (ctx.epoch !== deviceEpoch) return;
+                succeeded = true;
+                releaseSliderLock("cctSlider", ctx.opToken, 200);
+                render(result.state, { expectedEpoch: ctx.epoch });
                 const fb = describeCommandFeedback(result, "色温调节");
                 setControlFeedback(fb.text, fb.level);
             } catch (error) {
-                sliderLockUntil.cctSlider = 0;
-                if (epoch === deviceEpoch) reportError(error);
+                if (ctx.epoch === deviceEpoch) reportError(error);
+            } finally {
+                if (!succeeded) {
+                    releaseSliderLock("cctSlider", ctx.opToken, 0);
+                }
             }
         });
 
         $("#targetLuxSlider")?.addEventListener("change", async () => {
-            if (!guardWritable()) return;
-            const epoch = deviceEpoch;
-            sliderLockUntil.targetLuxSlider = Date.now() + 1400;
+            const ctx = captureWriteContext("目标照度设定");
+            if (!ctx) return;
+            lockSlider("targetLuxSlider", 1400, ctx.opToken);
+            let succeeded = false;
             try {
-                const result = await postControl("/api/lamp", { target_lux: Number($("#targetLuxSlider").value) }, "目标照度设定", epoch);
-                if (epoch !== deviceEpoch) return;
-                sliderLockUntil.targetLuxSlider = Date.now() + 200;
-                render(result.state, { expectedEpoch: epoch });
+                const result = await postControl("/api/lamp", { target_lux: Number($("#targetLuxSlider").value) }, "目标照度设定", ctx);
+                if (ctx.epoch !== deviceEpoch) return;
+                succeeded = true;
+                releaseSliderLock("targetLuxSlider", ctx.opToken, 200);
+                render(result.state, { expectedEpoch: ctx.epoch });
                 const fb = describeCommandFeedback(result, "目标照度设定");
                 setControlFeedback(fb.text, fb.level);
             } catch (error) {
-                sliderLockUntil.targetLuxSlider = 0;
-                if (epoch === deviceEpoch) reportError(error);
+                if (ctx.epoch === deviceEpoch) reportError(error);
+            } finally {
+                if (!succeeded) {
+                    releaseSliderLock("targetLuxSlider", ctx.opToken, 0);
+                }
             }
         });
 
         $("#autoLuxToggle")?.addEventListener("change", async () => {
-            if (!guardWritable()) return;
-            const epoch = deviceEpoch;
+            const ctx = captureWriteContext("恒照度开关");
+            if (!ctx) {
+                restoreAutoLuxCheckbox();
+                return;
+            }
             const checked = $("#autoLuxToggle").checked;
+            const actionLabel = checked ? "开启恒照度" : "切换手动模式";
+            let viaConfig = false;
             try {
                 let result = null;
                 if (checked) {
-                    result = await post("/api/vision/config", { interaction_mode: "auto" });
+                    viaConfig = true;
+                    result = await postBoundConfig("/api/vision/config", { interaction_mode: "auto" }, actionLabel, ctx);
                 } else if (latestState?.vision?.interaction_mode === "auto") {
-                    result = await post("/api/vision/config", { interaction_mode: "manual" });
+                    viaConfig = true;
+                    result = await postBoundConfig("/api/vision/config", { interaction_mode: "manual" }, actionLabel, ctx);
                 } else {
-                    result = await postControl("/api/lamp", { mode: "MANUAL" }, "切换手动模式", epoch);
+                    result = await postControl("/api/lamp", { mode: "MANUAL" }, actionLabel, ctx);
                 }
-                if (epoch !== deviceEpoch) return;
-                const fresh = await requestJson(stateUrl);
-                if (epoch !== deviceEpoch) return;
-                render(fresh, { expectedEpoch: epoch });
-                const fb = describeCommandFeedback(result, checked ? "开启恒照度" : "切换手动模式");
-                setControlFeedback(fb.text, fb.level);
+                if (!isWriteContextValid(ctx)) return;
+                if (viaConfig) {
+                    const fresh = await requestJson(withBoundDeviceQuery(stateUrl, ctx.deviceId, true));
+                    if (ctx.epoch !== deviceEpoch) return;
+                    render(fresh, { expectedEpoch: ctx.epoch });
+                    const msg = `${actionLabel}配置已保存并提交（设备状态请以最新遥测为准）`;
+                    setControlFeedback(msg, "info");
+                } else {
+                    if (result?.state) {
+                        render(result.state, { expectedEpoch: ctx.epoch });
+                    }
+                    const fb = describeCommandFeedback(result, actionLabel);
+                    setControlFeedback(fb.text, fb.level);
+                }
             } catch (error) {
-                if (epoch === deviceEpoch) reportError(error);
+                if (error?.status === 409 && !error?._handled409) {
+                    handleDeviceMismatch409(error.body, ctx.epoch);
+                    return;
+                }
+                if (ctx.epoch === deviceEpoch) {
+                    restoreAutoLuxCheckbox();
+                    reportError(error);
+                }
             }
         });
 
         $("#powerToggleBtn")?.addEventListener("click", async () => {
-            if (!guardWritable() || !latestState) return;
-            const epoch = deviceEpoch;
+            if (!latestState) return;
+            const ctx = captureWriteContext("电源开关");
+            if (!ctx) return;
             const nextPower = !latestState.lamp.power;
+            const label = nextPower ? "开灯" : "关灯";
             try {
-                const result = await postControl("/api/lamp", { power: nextPower }, nextPower ? "开灯" : "关灯", epoch);
-                if (epoch !== deviceEpoch) return;
-                render(result.state, { expectedEpoch: epoch });
-                const fb = describeCommandFeedback(result, nextPower ? "开灯" : "关灯");
+                const result = await postControl("/api/lamp", { power: nextPower }, label, ctx);
+                if (ctx.epoch !== deviceEpoch) return;
+                render(result.state, { expectedEpoch: ctx.epoch });
+                const fb = describeCommandFeedback(result, label);
                 setControlFeedback(fb.text, fb.level);
                 toast(fb.text);
             } catch (error) {
-                if (epoch === deviceEpoch) reportError(error);
+                if (ctx.epoch === deviceEpoch) reportError(error);
             }
         });
 
         $("#shutdownBtn")?.addEventListener("click", async () => {
-            if (!guardWritable()) return;
-            const epoch = deviceEpoch;
+            const ctx = captureWriteContext("关灯");
+            if (!ctx) return;
             try {
-                const result = await postControl("/api/lamp", { power: false }, "关灯", epoch);
-                if (epoch !== deviceEpoch) return;
-                render(result.state, { expectedEpoch: epoch });
+                const result = await postControl("/api/lamp", { power: false }, "关灯", ctx);
+                if (ctx.epoch !== deviceEpoch) return;
+                render(result.state, { expectedEpoch: ctx.epoch });
                 const fb = describeCommandFeedback(result, "关灯");
                 setControlFeedback(fb.text, fb.level);
                 toast(`${fb.text}（控制台服务保持运行）`);
             } catch (error) {
-                if (epoch === deviceEpoch) reportError(error);
+                if (ctx.epoch === deviceEpoch) reportError(error);
             }
         });
 
         $$(".seg-btn[data-interaction]").forEach((button) => {
             button.addEventListener("click", async () => {
-                if (!guardWritable()) return;
-                const epoch = deviceEpoch;
+                const ctx = captureWriteContext("切换交互模式");
+                if (!ctx) return;
                 const mode = button.dataset.interaction;
                 try {
-                    await post("/api/vision/config", { interaction_mode: mode });
-                    if (epoch !== deviceEpoch) return;
-                    $$(".seg-btn[data-interaction]").forEach((item) => item.classList.toggle("active", item === button));
-                    render(await requestJson(stateUrl), { expectedEpoch: epoch });
-                    toast(`交互模式：${mode}`);
+                    await postBoundConfig("/api/vision/config", { interaction_mode: mode }, "切换交互模式", ctx);
+                    if (!isWriteContextValid(ctx)) return;
+                    const fresh = await requestJson(withBoundDeviceQuery(stateUrl, ctx.deviceId, true));
+                    if (ctx.epoch !== deviceEpoch) return;
+                    render(fresh, { expectedEpoch: ctx.epoch });
+                    const msg = `交互模式配置已保存：${mode}（设备执行状态请以最新遥测为准）`;
+                    setControlFeedback(msg, "info");
+                    toast(msg);
                 } catch (error) {
-                    if (epoch === deviceEpoch) reportError(error);
+                    if (error?.status === 409 && !error?._handled409) {
+                        handleDeviceMismatch409(error.body, ctx.epoch);
+                        return;
+                    }
+                    if (ctx.epoch === deviceEpoch) reportError(error);
                 }
             });
         });
 
         $$(".scene-btn[data-scene]").forEach((button) => {
             button.addEventListener("click", () => {
-                if (!guardWritable()) return;
+                const ctx = captureWriteContext("场景切换");
+                if (!ctx) return;
                 const scene = button.dataset.scene;
-                const epoch = deviceEpoch;
                 $$(".scene-btn").forEach((item) => item.classList.toggle("active", item === button));
                 window.clearTimeout(sceneDebounceTimer);
-                sceneDebounceTimer = window.setTimeout(() => applySceneSelection(scene, epoch), 180);
+                sceneDebounceTimer = window.setTimeout(() => {
+                    sceneDebounceTimer = null;
+                    applySceneSelection(scene, ctx);
+                }, 180);
             });
         });
 
         $("#saveMappingBtn")?.addEventListener("click", async () => {
+            const ctx = captureWriteContext("保存手势映射");
+            if (!ctx) return;
             const version = dirtyVersions.mapping;
             try {
-                await post("/api/vision/config", { mapping: valuesForMapping() });
+                await postBoundConfig("/api/vision/config", { mapping: valuesForMapping() }, "保存手势映射", ctx);
+                if (!isWriteContextValid(ctx)) return;
                 clearDirty("mapping", version);
-                toast("手势映射已保存");
-                render(await requestJson(stateUrl));
+                setControlFeedback("手势映射配置已保存（全局配置已持久化）", "info");
+                toast("手势映射配置已保存");
+                const fresh = await requestJson(withBoundDeviceQuery(stateUrl, ctx.deviceId, true));
+                if (ctx.epoch !== deviceEpoch) return;
+                render(fresh, { expectedEpoch: ctx.epoch });
             } catch (error) {
-                reportError(error);
+                if (error?.status === 409 && !error?._handled409) {
+                    handleDeviceMismatch409(error.body, ctx.epoch);
+                    return;
+                }
+                if (ctx.epoch === deviceEpoch) reportError(error);
             }
         });
 
@@ -1576,6 +2093,8 @@
         });
 
         $("#saveConfigBtn")?.addEventListener("click", async () => {
+            const ctx = captureWriteContext("保存系统配置");
+            if (!ctx) return;
             const version = dirtyVersions.config;
             const cooldown = Number($("#cooldownInput").value);
             if (!Number.isInteger(cooldown) || cooldown < 10 || cooldown > 3600) {
@@ -1594,7 +2113,8 @@
             if (pushToken) payload.pushplus_token = pushToken;
             if (serverKey) payload.serverchan_key = serverKey;
             try {
-                const result = await post("/api/config", payload);
+                const result = await postBoundConfig("/api/config", payload, "保存系统配置", ctx);
+                if (!isWriteContextValid(ctx)) return;
                 if ($("#pushplusTokenInput")) $("#pushplusTokenInput").value = "";
                 if ($("#serverchanKeyInput")) $("#serverchanKeyInput").value = "";
                 clearDirty("config", version);
@@ -1604,9 +2124,10 @@
                 if (minConf !== undefined) {
                     applyVisionConfidence(minConf);
                 }
+                setControlFeedback("系统配置已持久化（全局配置已保存，不代表设备已确认）", "info");
                 toast("配置已安全持久化并应用");
             } catch (error) {
-                reportError(error);
+                if (ctx.epoch === deviceEpoch) reportError(error);
             }
         });
 
@@ -1638,22 +2159,24 @@
         });
 
         $("#snapshotBtn")?.addEventListener("click", async () => {
+            const ctx = captureWriteContext("手动抓拍");
+            if (!ctx) return;
             try {
-                const payload = {};
-                if (currentDeviceId) payload.device_id = currentDeviceId;
+                const payload = { device_id: ctx.deviceId };
                 if (window.SmartLampClientVision?.isReady?.()) {
                     const b64 = window.SmartLampClientVision.captureSnapshotBase64();
                     if (b64) payload.image_base64 = b64;
                 }
                 const result = await post("/api/snapshot", payload);
+                if (ctx.epoch !== deviceEpoch) return;
                 toast(`抓拍已保存：${result.url}`);
                 await loadSnapshots();
             } catch (error) {
                 if (error?.status === 409) {
-                    handleDeviceMismatch409(error.body);
+                    handleDeviceMismatch409(error.body, ctx.epoch);
                     return;
                 }
-                reportError(error);
+                if (ctx.epoch === deviceEpoch) reportError(error);
             }
         });
 
@@ -1722,29 +2245,29 @@
     }
 
     async function setSecurity(armed) {
-        if (!guardWritable()) return;
-        const epoch = deviceEpoch;
         const label = armed ? "开启布防" : "撤防";
+        const ctx = captureWriteContext(label);
+        if (!ctx) return;
         try {
-            const result = await postControl("/api/security", { armed }, label, epoch);
-            if (epoch !== deviceEpoch) return;
-            if (result.state) render(result.state, { expectedEpoch: epoch });
+            const result = await postControl("/api/security", { armed }, label, ctx);
+            if (ctx.epoch !== deviceEpoch) return;
+            if (result.state) render(result.state, { expectedEpoch: ctx.epoch });
             const fb = describeCommandFeedback(result, label);
             setControlFeedback(fb.text, fb.level);
             toast(fb.text);
         } catch (error) {
-            if (epoch === deviceEpoch) reportError(error);
+            if (ctx.epoch === deviceEpoch) reportError(error);
         }
     }
 
     async function setAlarm(active) {
-        if (!guardWritable()) return;
-        const epoch = deviceEpoch;
         const label = active ? "报警触发" : "报警解除";
+        const ctx = captureWriteContext(label);
+        if (!ctx) return;
         try {
-            const result = await postControl("/api/alarm", { active, reason: "Web 控制台手动报警" }, label, epoch);
-            if (epoch !== deviceEpoch) return;
-            if (result.state) render(result.state, { expectedEpoch: epoch });
+            const result = await postControl("/api/alarm", { active, reason: "Web 控制台手动报警" }, label, ctx);
+            if (ctx.epoch !== deviceEpoch) return;
+            if (result.state) render(result.state, { expectedEpoch: ctx.epoch });
             if (result.cooldown) {
                 setControlFeedback("报警冷却中，未重复推送", "warn");
                 toast("报警冷却中，未重复推送");
@@ -1754,7 +2277,7 @@
                 toast(fb.text);
             }
         } catch (error) {
-            if (epoch === deviceEpoch) reportError(error);
+            if (ctx.epoch === deviceEpoch) reportError(error);
         }
     }
 
@@ -1810,25 +2333,62 @@
         tick();
     }
 
-    async function startLiveSync() {
+    async function startLiveSync(options = {}) {
+        const { allowResumeFromHalted = true } = options;
+        if (syncHalted && !allowResumeFromHalted) return false;
+        const supersededSwitch = activeDeviceSwitch;
+        const needsRecoveryBanner = Boolean(
+            supersededSwitch ||
+            networkOffline ||
+            syncRevalidating ||
+            deviceConflictLock ||
+            /正在切换|重新校准|网络已断开|网络已离线|已中止/.test(lastControlFeedback)
+        );
+        syncHalted = false;
+        networkOffline = false;
+        syncRevalidating = true;
+        activeDeviceSwitch = null;
         closeStream();
+        setStreamStatus("connecting");
+        if (supersededSwitch) {
+            setControlFeedback("正在重新校准当前目标设备...", "info");
+        }
         const epoch = syncEpoch;
+        let activeDevEpoch = ++deviceEpoch;
         try {
             const state = await requestJson(stateUrl);
-            if (epoch !== syncEpoch) return;
-            if (state && typeof state === "object") {
-                legacyLampRejectsDeviceId = !("quality" in state);
+            if (syncHalted || networkOffline || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
+            if (!state || !state.active_device_id) {
+                setStreamStatus("offline");
+                setControlFeedback("目标设备重新校准未返回有效设备，将自动重试", "err");
+                scheduleLiveSyncRetry(epoch, activeDevEpoch);
+                return false;
             }
-            render(state);
+            deviceConflictLock = false;
+            syncRevalidating = false;
+            const renderedEpoch = render(state, { expectedEpoch: activeDevEpoch });
+            if (renderedEpoch === null || syncHalted || networkOffline || epoch !== syncEpoch) return false;
+            activeDevEpoch = renderedEpoch;
+            if (needsRecoveryBanner) {
+                const confirmedId = state.active_device_id;
+                const banner = supersededSwitch && confirmedId === supersededSwitch.targetDeviceId
+                    ? `已恢复连接并确认切换目标设备：${confirmedId}`
+                    : `已恢复连接，当前目标设备：${confirmedId}`;
+                setControlFeedback(banner, "ok");
+            }
         } catch (error) {
-            if (epoch !== syncEpoch) return;
-            if (error?.status === 401 || String(error?.message || "").includes("authentication required")) return;
+            if (syncHalted || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
+            if (error?.status === 401 || String(error?.message || "").includes("authentication required")) return false;
+            setStreamStatus("offline");
             reportError(error);
+            scheduleLiveSyncRetry(epoch, activeDevEpoch);
+            return false;
         }
-        if (epoch !== syncEpoch) return;
+        if (syncHalted || networkOffline || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
         await Promise.all([loadConfig(epoch), loadSnapshots(epoch)]);
-        if (epoch !== syncEpoch) return;
+        if (syncHalted || networkOffline || epoch !== syncEpoch || activeDevEpoch !== deviceEpoch) return false;
         connectStream(epoch);
+        return true;
     }
 
     async function initialize() {
@@ -1846,23 +2406,11 @@
             });
         }
         window.addEventListener("offline", () => {
-            if (streamMode !== "stopped") {
-                clearStreamWatchdog();
-                stopPollingFallback();
-                if (eventSource) {
-                    eventSource.onopen = null;
-                    eventSource.onmessage = null;
-                    eventSource.onerror = null;
-                    eventSource.close();
-                    eventSource = null;
-                }
-                setStreamStatus("offline");
-            }
+            markNetworkOffline();
         });
         window.addEventListener("online", () => {
-            if (streamMode !== "stopped") {
-                connectStream(syncEpoch);
-            }
+            if (syncHalted) return;
+            startLiveSync({ allowResumeFromHalted: false });
         });
         window.addEventListener("blur", () => stopGestureSimulation());
         document.addEventListener("visibilitychange", () => {
@@ -1877,6 +2425,7 @@
             startLiveSync,
             closeStream,
             stopAllSync,
+            markNetworkOffline,
             beginDeviceSwitch,
             finishDeviceSwitch,
             assessTelemetryState,
@@ -1887,6 +2436,13 @@
             },
             getLatestState: () => latestState,
             getConfirmedDeviceId: () => currentDeviceId,
+            getDeviceEpoch: () => deviceEpoch,
+            isDeviceSwitching,
+            isWriteAllowed: () => Boolean(currentDeviceId && !isDeviceSwitching() && !deviceConflictLock && !networkOffline && !syncRevalidating && !syncHalted),
+            isConflictLocked: () => deviceConflictLock,
+            isSyncHalted: () => syncHalted,
+            isNetworkOffline: () => networkOffline,
+            isRevalidating: () => syncRevalidating,
             handleDeviceMismatch409,
             getLastControlFeedback: () => lastControlFeedback,
             loadSnapshots,
@@ -1896,6 +2452,7 @@
             const auth = await requestJson("/api/auth/status");
             window.dispatchEvent(new CustomEvent("smartlamp:auth-status", { detail: auth }));
             if (auth.auth_required && !auth.authenticated) {
+                syncHalted = true;
                 window.dispatchEvent(new CustomEvent("smartlamp:auth-required"));
                 return;
             }

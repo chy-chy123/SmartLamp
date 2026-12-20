@@ -330,7 +330,8 @@
   let sendingControl = false;
   let pendingWriteReleaseTimer = null;
   let lastWriteFeedback = "";
-  let legacyLampRejectsDeviceId = false;
+  let writeOpSeq = 0;
+  let activeWriteOpSeq = 0;
 
   function clearTimers() {
     if (syncTimer) {
@@ -409,9 +410,6 @@
   }
 
   function applyCloudSnapshot(data) {
-    if (data && "quality" in data) {
-      legacyLampRejectsDeviceId = false;
-    }
     const links = data?.links || {};
     const lamp = data?.lamp || {};
     const devices = Array.isArray(data?.devices) ? data.devices : [];
@@ -538,13 +536,31 @@
     if (!cloudSyncEnabled || sendingControl || epoch !== bridgeEpoch) return;
     if (targetState === "auth_required" || targetState === "error" || targetState === "mismatch") return;
     try {
-      const res = await fetch("/api/state?v=2");
+      const url =
+        targetState === "confirmed" && confirmedDeviceId
+          ? `/api/state?v=2&device_id=${encodeURIComponent(confirmedDeviceId)}`
+          : "/api/state?v=2";
+      const res = await fetch(url);
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return;
       if (res.status === 401) {
         targetState = "auth_required";
         cloudState.connected = false;
         cloudState.status = "auth_required";
         cloudState.statusText = "未登录(401)";
+        clearTimers();
+        updateBridgeUi();
+        syncControlPanelFromDisplay();
+        updateLightingVisuals();
+        return;
+      }
+      if (res.status === 409) {
+        let body = null;
+        try { body = await res.json(); } catch (_) {}
+        targetState = "mismatch";
+        observedGlobalDeviceId = body?.state?.active_device_id || observedGlobalDeviceId;
+        cloudState.connected = false;
+        cloudState.status = "mismatch";
+        cloudState.statusText = "目标设备已被其他页切换(409)";
         clearTimers();
         updateBridgeUi();
         syncControlPanelFromDisplay();
@@ -562,7 +578,6 @@
       const data = await res.json();
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return;
       if (!data || !data.lamp) return;
-      legacyLampRejectsDeviceId = !("quality" in data);
       applyCloudSnapshot(data);
     } catch (err) {
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return;
@@ -677,38 +692,31 @@
   }
 
   async function pushToCloud(payload, actionLabel = "控制指令") {
-    // FE02 严苛门控：仅已确认目标且处于云端模式才允许写 /api/lamp
+    // FE02 / R1 严苛门控：仅已确认目标且处于云端模式才允许写 /api/lamp，无去 ID 降级重试
     if (!cloudSyncEnabled || targetState !== "confirmed" || !confirmedDeviceId) {
       updateBridgeUi();
       return false;
     }
+    const targetId = confirmedDeviceId;
     const epoch = bridgeEpoch;
+    const opToken = ++writeOpSeq;
+    activeWriteOpSeq = opToken;
+    if (pendingWriteReleaseTimer) {
+      window.clearTimeout(pendingWriteReleaseTimer);
+      pendingWriteReleaseTimer = null;
+    }
     sendingControl = true;
     lastWriteFeedback = `${actionLabel}提交中...`;
     updateBridgeUi();
     try {
-      const sendReq = async (includeDeviceId) => {
-        const bodyObj = includeDeviceId ? { ...payload, device_id: confirmedDeviceId } : { ...payload };
-        const res = await fetch("/api/lamp?v=2", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(bodyObj),
-        });
-        let body = null;
-        try { body = await res.json(); } catch (_) {}
-        return { res, body };
-      };
-
-      let { res, body } = await sendReq(!legacyLampRejectsDeviceId);
-      // 向下兼容旧版 05cb96e 后端（/api/lamp 白名单拒绝 device_id 时自动回退一次）
-      if (
-        !legacyLampRejectsDeviceId &&
-        res.status === 400 &&
-        String(body?.error || "").includes("valid lamp fields")
-      ) {
-        legacyLampRejectsDeviceId = true;
-        ({ res, body } = await sendReq(false));
-      }
+      const bodyObj = { ...payload, device_id: targetId };
+      const res = await fetch(`/api/lamp?v=2&device_id=${encodeURIComponent(targetId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyObj),
+      });
+      let body = null;
+      try { body = await res.json(); } catch (_) {}
 
       if (epoch !== bridgeEpoch || !cloudSyncEnabled) return false;
       if (res.status === 401) {
@@ -724,7 +732,7 @@
         cloudState.connected = false;
         cloudState.status = "mismatch";
         cloudState.statusText = "设备选择冲突(409)";
-        lastWriteFeedback = "设备选择已变化(409)，已禁止写入";
+        lastWriteFeedback = "设备选择已变化(409)，保留原目标绑定并已禁止写入";
         clearTimers();
         updateBridgeUi();
         syncControlPanelFromDisplay();
@@ -750,10 +758,12 @@
       console.warn("[SmartLamp3D] pushToCloud failed:", err);
       return false;
     } finally {
-      if (epoch === bridgeEpoch) {
+      if (epoch === bridgeEpoch && opToken === activeWriteOpSeq) {
         pendingWriteReleaseTimer = window.setTimeout(() => {
           pendingWriteReleaseTimer = null;
-          sendingControl = false;
+          if (epoch === bridgeEpoch && opToken === activeWriteOpSeq) {
+            sendingControl = false;
+          }
         }, 260);
       }
     }

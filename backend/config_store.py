@@ -62,7 +62,9 @@ def parse_esp32_endpoint(value: str) -> tuple[str, int] | None:
 class ConfigStore:
     def __init__(self, path: str | Path | None = None):
         root = Path(__file__).resolve().parents[1]
-        self.path = Path(path) if path is not None else root / "config" / "smartlamp_config.json"
+        if path is None:
+            path = os.getenv("SMARTLAMP_CONFIG_PATH") or root / "config" / "smartlamp_config.json"
+        self.path = Path(path)
         self._lock = RLock()
 
     def load(self) -> dict[str, Any]:
