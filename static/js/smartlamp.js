@@ -1311,10 +1311,30 @@
     }
 
     function finishDeviceSwitch(epoch, nextState = null, ok = true, options = {}) {
-        if (epoch !== deviceEpoch || !activeDeviceSwitch || activeDeviceSwitch.epoch !== epoch) return;
+        if (epoch !== deviceEpoch || !activeDeviceSwitch || activeDeviceSwitch.epoch !== epoch) {
+            return {
+                status: "stale",
+                accepted: false,
+                stale: true,
+                reason: "stale",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
+        }
         const switchCtx = activeDeviceSwitch;
         activeDeviceSwitch = null;
-        if (syncHalted) return;
+        if (syncHalted) {
+            return {
+                status: "halted",
+                accepted: false,
+                stale: false,
+                reason: "halted",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
+        }
         const currentlyOffline = networkOffline || navigator.onLine === false;
         if (currentlyOffline) {
             networkOffline = true;
@@ -1326,24 +1346,121 @@
                     : "网络已离线，切换设备失败，恢复连接并重新确认目标前禁止写入",
                 "err"
             );
-            return;
+            return {
+                status: "offline",
+                accepted: false,
+                stale: false,
+                reason: "offline",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
         }
         if (ok && nextState) {
+            const nextTargetId = nextState.active_device_id || null;
+            if (!nextTargetId || (switchCtx.targetDeviceId && nextTargetId !== switchCtx.targetDeviceId)) {
+                syncRevalidating = true;
+                setControlFeedback("切换目标结果不一致，正在重新校准当前目标设备...", "err");
+                const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+                return {
+                    status: "revalidating",
+                    accepted: false,
+                    stale: false,
+                    reason: "target_mismatch",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise
+                };
+            }
             deviceConflictLock = false;
             syncRevalidating = false;
             networkOffline = false;
             const committedEpoch = render(nextState, { expectedEpoch: epoch });
-            const activeEpoch = committedEpoch ?? deviceEpoch;
-            setControlFeedback(`已切换目标设备：${nextState.active_device_id || ""}`, "ok");
+            if (committedEpoch === null) {
+                if (syncHalted) {
+                    return {
+                        status: "halted",
+                        accepted: false,
+                        stale: false,
+                        reason: "halted",
+                        epoch: deviceEpoch,
+                        deviceId: currentDeviceId,
+                        revalidatePromise: null
+                    };
+                }
+                if (networkOffline) {
+                    return {
+                        status: "offline",
+                        accepted: false,
+                        stale: false,
+                        reason: "offline",
+                        epoch: deviceEpoch,
+                        deviceId: currentDeviceId,
+                        revalidatePromise: null
+                    };
+                }
+                syncRevalidating = true;
+                setControlFeedback("目标状态未生效，正在重新校准当前目标设备...", "err");
+                const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+                return {
+                    status: "revalidating",
+                    accepted: false,
+                    stale: false,
+                    reason: "render_rejected",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise
+                };
+            }
+            if (
+                syncHalted ||
+                networkOffline ||
+                syncRevalidating ||
+                deviceConflictLock ||
+                isDeviceSwitching() ||
+                committedEpoch !== deviceEpoch ||
+                currentDeviceId !== nextTargetId
+            ) {
+                const status = syncHalted ? "halted" : (networkOffline ? "offline" : "stale");
+                return {
+                    status,
+                    accepted: false,
+                    stale: status === "stale",
+                    reason: status === "stale" ? "superseded_during_commit" : status,
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise: null
+                };
+            }
+            const activeEpoch = committedEpoch;
+            setControlFeedback(`已切换目标设备：${nextTargetId}`, "ok");
             if (!("quality" in nextState)) {
-                const targetId = nextState.active_device_id || currentDeviceId;
+                const targetId = nextTargetId || currentDeviceId;
                 requestJson(withBoundDeviceQuery(stateUrl, targetId, true)).then((fresh) => {
                     if (activeEpoch === deviceEpoch) render(fresh, { expectedEpoch: activeEpoch });
                 }).catch(() => {});
             }
             connectStream(syncEpoch);
+            return {
+                status: "committed",
+                accepted: true,
+                stale: false,
+                reason: "committed",
+                epoch: activeEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise: null
+            };
         } else if (ok) {
-            startLiveSync({ allowResumeFromHalted: false });
+            const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+            return {
+                status: "revalidating",
+                accepted: false,
+                stale: false,
+                reason: "revalidating",
+                epoch: deviceEpoch,
+                deviceId: currentDeviceId,
+                revalidatePromise
+            };
         } else {
             const mustRevalidate = Boolean(
                 switchCtx.needsRevalidateOnFail ||
@@ -1355,10 +1472,28 @@
             if (mustRevalidate) {
                 syncRevalidating = true;
                 setControlFeedback("切换设备失败，正在重新校准当前目标设备...", "err");
-                startLiveSync({ allowResumeFromHalted: false });
+                const revalidatePromise = startLiveSync({ allowResumeFromHalted: false });
+                return {
+                    status: "failed",
+                    accepted: false,
+                    stale: false,
+                    reason: "failed_revalidating",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise
+                };
             } else {
                 setControlFeedback("切换设备失败，已保留原状态", "err");
                 connectStream(syncEpoch);
+                return {
+                    status: "failed",
+                    accepted: false,
+                    stale: false,
+                    reason: "failed_retained",
+                    epoch: deviceEpoch,
+                    deviceId: currentDeviceId,
+                    revalidatePromise: null
+                };
             }
         }
     }

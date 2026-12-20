@@ -185,7 +185,7 @@
   - **SOS 上传写权限隔离（E1）**：新增单调递增上传令牌 `sosUploadOpSeq` 与 `activeSosUploadToken`，封装 `isSosUploadOwner(op)` 与 `matchesSosSnapshotIdentity(snap, op)`；`clearFailedSosRetry()` 与 `clearFrozenFrameCaches({ clearFailedRetry: true })` 同步吊销所有在途上传写权限；`uploadSosSnapshot()` 在来源过期入口、成功返回和异常分支均严禁覆盖或清空新事件缓存与横幅（仅在 `isSosUploadOwner(myOp)` 为真时写缓存与横幅；409 仅限当前有效 `deviceEpoch` 生效，401 仅限停机或当前拥有者清理）；`#retrySosSnapshotBtn` 仅定向清理匹配自身身份的失效缓存。
   - **`safeCloseHandsEntry` 统计拆分与异常诊断（质量项 2）**：移除在调用 `close()` 前递增 `retiredHandsClosedCount` 的旧写法，拆分为 `retiredHandsCloseAttemptCount`、`retiredHandsClosingCount`、`retiredHandsClosedCount`（仅同步无异常返回或异步 Promise resolve 后递增）、`retiredHandsCloseFailedCount`（同步 throw 或异步 reject 后递增）、`retiredHandsForceCloseAttemptCount`、`retiredHandsForceClosedCount`、`retiredHandsNoCloseMethodCount` 与 `lastRetiredHandsCloseError`（保留 `{ forced, phase, message, at }` 并输出 `console.warn`，不静默吞错）。
 - **测试夹具稳定性加固（质量项 1，位于新隔离目录 `archive/temp/phase11_rework2_verify_20261220/`）**：
-  - 针对后端 3 秒遥测有效期窗口，改进版 `rework_verify.cjs` 引入 `TelemetryKeeper`（登录完成后发送初始双灯遥测并按 1000 ms 周期保活，场景切亮度时同步更新保活帧）并在 `fixed_orig_r2_r3.cjs` 同步修正登录后发首帧遥测时机；
+  - 针对后端 3 秒遥测有效期窗口，改进版 `rework_verify.cjs` 引入 `TelemetryKeeper`（登录完成后发送初始双灯遥测并按 1000 ms 周期保活，场景切亮度时同步更新保活帧）；`fixed_orig_r2_r3.cjs` 同步将初始双灯遥测推迟至登录后发送、在 8000 ms 首帧等待循环内增加每 900 ms 按需补帧，并追加 3 个 Edge 防后台节流启动参数；
   - Edge 启动参数补充防后台节流标志，为 `CDPConn.send`/`eval`/`waitFor` 增加操作步骤标签与分段超时诊断，将双回合真实离线 MediaPipe WASM 拆为独立轮次执行，并追加本轮 B1/B2 全象限、E1 跨会话与同源不同事件返回顺序、`safeCloseHandsEntry` 五模式关闭诊断专项断言。
 
 ### 2. B1 / B2 / E1 修前（`c1bc170`）与修后隔离复测实证对照
@@ -209,7 +209,7 @@
    - `node expanded.cjs`（原样逐字节）：**exit 0**（14/14 跨标签 409 零误写、3D `mismatch` 只读、0 JS 异常；首次连跑时因 `[R1-F]` 100ms 窗口内 3D 轮询抢先进入只读拦截出现单次响应等待超时，独立复跑 47s 内与 `fixed_orig_r1.cjs` 双双一次 exit 0 通过）
    - `node valid_r2_r3.cjs`（原样逐字节）：**exit 0**，0/180/500 ms 落盘 JPEG 红占比 `0.9901–0.9903`、蓝占比 `0`，真实离线 WASM 5 帧
    - `node fixed_orig_r1.cjs`（原样逐字节）：**exit 0**，0 JS 异常
-   - `node fixed_orig_r2_r3.cjs`（仅修正登录后发初始遥测时机）：**exit 0**，首帧与质量断言一次通过，0 JS 异常
+   - `node fixed_orig_r2_r3.cjs`（推迟首帧遥测至登录后、首帧等待期 900 ms 按需补帧并追加 3 个 Edge 防后台节流参数）：**exit 0**，首帧与质量断言一次通过，0 JS 异常
    - `node rework_verify.cjs`（稳定版 + 本轮新专项）：**连续 2 轮 exit 0**（`rework_verify_run1.log` / `rework_verify_run2.log`），0 JS 异常
 2. **静态检查与后端全量基线回归**：
    - `node --check` 5 份前端 JS（`smartlamp.js` / `hub_cloud.js` / `client_vision.js` / `app.js` / `cad_entity_bridge.js`）：**5/5 exit 0**
@@ -222,3 +222,59 @@
      1. `backups/SmartLamp_before_phase11_rework_4fa73df_20261219.zip`
      2. `backups/SmartLamp_before_phase11_rework2_c1bc170_20261220.zip`（SHA256：`BDB32909DDB05577CE587CD1B2B586D61BA156A181C55083A2C67642BF05224F`）
    - 本轮仍不涵盖实物上电联调、真人摄像头误报率、公网通知实测与浏览器底层 WASM 长时间多小时内存压测；暂不合入 `main`、不推送、不部署，移交 Codex 再次独立复核。
+
+---
+
+## 九、Phase 1.1 四轮导航与弹窗异步副作用整改及综合脚本稳定化复测（基于 `0c06975`）
+
+针对 Codex 对 `frontend-phase11@0c06975` 第二轮独立终审复核单（`archive/temp/phase11_reaudit_0c069753_01/独立终审复核单.md`）唯一回派的产品问题（旧选灯响应迟到仍能触发 3D 导航/弹窗副作用）以及综合测试脚本 `rework_verify.cjs` 稳定性问题，本轮在 `frontend-phase11` 分支严格限定仅修改前端产品源码 `static/js/smartlamp.js` 与 `static/js/hub_cloud.js`（及本报告与 `WORKSPACE_MAP.md`），不改动后端接口/协议、3D 桥接 `hardware/3d_viewer/cad_entity_bridge.js`、固件、防误触阈值或任何历史实证目录。
+
+### 1. 产品源码最小精准改动摘要
+
+- **`static/js/smartlamp.js`（`finishDeviceSwitch` 结构化互斥返回值与提交后代际锚定）**：
+  - `finishDeviceSwitch(epoch, nextState, ok, options)` 全分支统一返回语义互斥、零状态矛盾的结构化对象 `{ status, accepted, stale, reason, epoch, deviceId, revalidatePromise }`，其中 `status` 严格取值于 `"committed" | "stale" | "halted" | "offline" | "revalidating" | "failed"`，`accepted === (status === "committed")`，`stale === (status === "stale")`。
+  - 针对跨设备成功 `render()` 会推进 `deviceEpoch`（`N+1 → N+2`）的既有行为，提交成功后明确返回 `render()` 产出的提交后 `committedEpoch` 作为 `epoch`，同时校验 `nextState.active_device_id` 一致性、`render` 拒收及 `smartlamp:state` 同步回调期重入取代/停机/断网边界；无 `state` 响应走 `revalidating` 并返回 `revalidatePromise`。既有 409、离线写锁、网络恢复与停机零重连语义保持不变。
+- **`static/js/hub_cloud.js`（双令牌、目标快照与弹窗/配置防串扰门控）**：
+  - 新增 `navActionSeq` 与 `actionModalSeq` 双令牌和 `snapshotDevice()` 快照工具；`openActionModal`、`closeActionModal(expectedModalSeq)`、`clearSensitiveUi` 以及顶栏 `#navHubBtn`/`#navControlBtn` 均推进令牌取消在途导航意图，并在关闭弹窗时按归属序号定向关闭且清空 `selectedActionDevice`。
+  - `selectDevice()` 消费 `finishDeviceSwitch()` 的结构化结果：对 `stale` 静默返回（`errorMessage: null`，不抛错不弹旧 `toast`）；在途断网或停机阻断导航；无 `state` 兜底等待 `revalidatePromise` 并复核权威目标与可写态；未过期 409/5xx/网络失败继续触发重校准。
+  - 新增统一入口 `runDeviceNavigation(device, action, { fromModal, modalSeq })`：点击瞬间固定目标设备快照与操作/弹窗令牌，仅当仍属最新操作、弹窗归属一致、`status === "committed"`、目标与提交后 `committedEpoch` 一致且处于已确认可写状态时，才执行 3D 跳转、切控制视图或关闭当前弹窗；旧成功与旧失败均不覆盖新弹窗、新 `toast`、控制反馈条与设备配置展示。
+  - 同步将弹窗内的重命名（`#actionRenameBtn`）、重置令牌（`#actionRotateTokenBtn`）、删除（`#actionDeleteBtn`）以及新增设备（`#addDeviceForm`）的跨 `await` 调用改为点击瞬间快照目标设备，按 `modalSeq` 定向关弹窗并在渲染前校验停机/切灯/代际状态，消除旧弹窗操作误关新弹窗或污染配置展示的风险。
+
+### 2. Edge 60s 崩溃根因对照与综合脚本稳定化（严格区分已证实事实与待验证归因）
+
+隔离实证目录：`archive/temp/phase11_rework3_verify_20261220/`（详细修前/修后对照见 `edge_crash_before_baseline.json` 与 `edge_crash_before_after_comparison.json`）。
+
+- **已证实事实（只读提取自 `archive/temp/phase11_reaudit_0c069753_01`）**：
+  1. Codex 复核目录中全部 8 份 9.6 MB Crashpad `.dmp`（含 4 次 `rework_verify.cjs` / `diagnostic_C_onward.cjs` 超时及 4 次短脚本残留进程）均发生在 `msedge.exe 159.0.4402.55` 启动后 `60.46s–65.32s`，主线程 `CrBrowserMain` 抛出未捕获 MSVC C++ 异常 `0xe06d7363`（RTTI `.?AUhresult_access_denied@winrt@@`，`HRESULT=0x80070005 / E_ACCESSDENIED`），调用链经过 `edge_search_indexer` / `PinRecommendationsIndexer`（检查默认启用的 `LocalBrowserDataShare`、`msPinRecommendationsIndexer`、`msEnableOsUpgradePinIndexer`）及 WinRT `Windows.System.UserProfile.FirstSignInSettings`。
+  2. 原版 `rework_verify.cjs` 存在 4 处夹具隐患：`CDPConn` 缺少 `ws.onclose`/`onerror`/`readyState` 校验与 `edgeProc` 退出/`Inspector.targetCrashed` 快速失败（导致浏览器崩溃伪装为 45s CDP 超时）；`edgeProc.stderr` 管道未消费；`freshTab()` 与 `tabB` 导航未等待 `Page.loadEventFired` 及本次唯一 URL 标记与 `document.readyState === 'complete'`；Windows Edge 兼容层重拉导致简单 `edgeProc.kill()` 遗留孤儿进程。
+- **针对性稳定化改造（仅改新目录 `rework_verify.cjs`，零删减既有断言）**：
+  - 仅在测试实例隔离配置与启动参数中预置 `Default/Preferences`（`local_browser_data_share.enabled = false`）、添加 `--edge-skip-compat-layer-relaunch`、关停上述实证定位的 Edge 后台索引/站点固定特性组与自动化抑噪开关；
+  - 加固 `CDPConn` 断连/崩溃 fail-fast 与 `edgeProc.stderr` 环形消费；加固 `freshTab()` 及 `tabB` 的单调 `navToken` + `Page.loadEventFired` + `location.search` & `readyState === 'complete'` 校验，并在 `C.wasm` 后将 `tabB` 导回 `about:blank` 释放闲置 SSE；
+  - 进程清理严格限定为本轮独立测试实例 PID（先 `Browser.close` 优雅退出，仅在存活时按精准 `edgeProc.pid` / `harnessProc.pid` 执行 `taskkill /PID ... /T /F`，绝不按进程名泛杀）；
+  - 追加 `NavModalRaces` 专项补验：卡片旧 3D 迟到 200、弹窗 A→3D 迟到 200 不扰动新弹窗 B（不发新 select 与 B 确认控制终端双路径）、弹窗旧 503 与网络异常迟到不覆写新 `toast`/反馈/弹窗/设备配置展示、弹窗旧重命名 `PATCH` 200/500 迟到不误关新弹窗、结构化返回值无状态矛盾及正常弹窗 3D 入口对照。
+- **待 Codex 沙箱实测验证的归因边界**：
+  - 本机非受限桌面令牌下，修前运行本就未触发 60s WinRT `E_ACCESSDENIED` 崩溃（上一轮 2/2 均 0 份 `.dmp`）。因此本机 3 轮连跑已实证 `CDPConn`/`freshTab`/`stderr`/精准 PID 优雅退出（`code=0`）、`0` 份 `.dmp` 及新增导航弹窗断言稳定通过；而“禁用上述 Edge 特性组与 `local_browser_data_share` 首选项能够彻底消除 Codex 受限 Windows 沙箱内的 60s 崩溃”需由 Codex 在其独立沙箱内复跑新版 `rework_verify.cjs` 最终确认。
+
+### 3. 本轮全量门禁、连续三轮综合实测与基线回归（`archive/temp/phase11_rework3_verify_20261220/`）
+
+10 份原样复跑脚本（`live_server_harness.py`、`navigation_gate.cjs`、`navigation_normal.cjs`、`gate.cjs`、`sequence.cjs`、`confirm.cjs`、`expanded.cjs`、`valid_r2_r3.cjs`、`fixed_orig_r1.cjs`、`fixed_orig_r2_r3.cjs`）均逐字节复制自 `archive/temp/phase11_reaudit_0c069753_01/`，SHA256 10/10 一致（见 `copied_files_sha256.json`）。
+
+1. **原样导航门禁与既有原样门禁（9/9 全部一次 exit 0）**：
+   - `node navigation_gate.cjs`（原样）：**exit 0**，放行旧 `lamp-b -> 3d` 响应后仍停留在 `/` 控制页，`ui="lamp-main"`、`server="lamp-main"`、仅 2 次 `/select`（`lamp-b/select → lamp-main/select`）、双灯 0 指令、0 JS 异常（见 `navigation_gate.json` 与修后 `screenshots/nav_before.png`、`screenshots/nav_after.png`）
+   - `node navigation_normal.cjs`（原样）：**exit 0**，正常进入 `/3d/?device_id=lamp-b&preset=pcb_compact`，3D 桥接与服务端均确认 `lamp-b`，双灯 0 指令、0 JS 异常（见 `navigation_normal.json`）
+   - `node gate.cjs` / `node sequence.cjs`（原样）：**双 exit 0**，`failed = { staleUploadLostRetry: false, offlineUnlocked: false, stuckAfterOnline: false }`
+   - `node confirm.cjs`（原样）：**exit 0**，`unexpected = [false, false, false, false, false]`
+   - `node expanded.cjs`（原样）：**exit 0**，14/14 跨标签旧目标 409 零误写，3D `mismatch` 只读，0 JS 异常
+   - `node valid_r2_r3.cjs`（原样）：**exit 0**，0/180/500 ms 落盘 JPEG 红占比 `0.9901 / 0.9901 / 0.9902`、蓝占比 `0`，真实离线 WASM 5 帧，0 JS 异常
+   - `node fixed_orig_r1.cjs` / `node fixed_orig_r2_r3.cjs`（原样）：**双 exit 0**，0 JS 异常
+2. **升级版 `rework_verify.cjs` 连续 3 轮完整实跑（3/3 全部 exit 0，逐轮独立日志与 JSON）**：
+   - **Run 1**（`rework_verify_run1.log` / `rework_verify_run1.json`）：**exit 0**，耗时 `143.05s`，`edgePid=10104` 优雅退出 `code=0`，Crashpad `0` 份 `.dmp`，双回合真 WASM `5.13s / 1.59s`，保活 289 帧 0 错，`NavModalRaces` 7 组全过，0 异常
+   - **Run 2**（`rework_verify_run2.log` / `rework_verify_run2.json`）：**exit 0**，耗时 `142.12s`，`edgePid=45276` 优雅退出 `code=0`，Crashpad `0` 份 `.dmp`，双回合真 WASM `4.19s / 1.49s`，保活 287 帧 0 错，`NavModalRaces` 7 组全过，0 异常
+   - **Run 3**（`rework_verify_run3.log` / `rework_verify_run3.json`）：**exit 0**，耗时 `140.91s`，`edgePid=44080` 优雅退出 `code=0`，Crashpad `0` 份 `.dmp`，双回合真 WASM `3.81s / 1.25s`，保活 285 帧 0 错，`NavModalRaces` 7 组全过，0 异常
+3. **静态检查、后端全量基线回归与备份轮转**：
+   - `node --check` 5 份前端 JS：**5/5 exit 0**（`node_checks.log`）
+   - `scripts/check_project.py`：**exit 0**（`check_project.log`，无串口，`demo_mode` 可用）
+   - `pytest -p no:cacheprovider --tb=short -q -W error::pytest.PytestUnhandledThreadExceptionWarning`：**`134 passed, 11 subtests passed in 17.32s`**（exit 0，`pytest.log`）
+   - `unittest discover -s tests -q`：**`Ran 55 tests in 3.600s / OK`**（exit 0，`unittest.log`）
+   - `backups/` 双留存轮转：较旧 `SmartLamp_before_phase11_rework_4fa73df_20261219.zip` 已移入 `archive/backups/`，`backups/` 现保留 `SmartLamp_before_phase11_rework2_c1bc170_20261220.zip` 与本轮基线 `SmartLamp_before_phase11_rework3_0c06975_20261220.zip`（SHA256：`A682C81394F755852E261728E640A7AE1672086AC7AF922DC236488629510C22`）。
+   - 仍不涵盖实物上电联调、真人摄像头误报率、公网通知与长时多小时底层 WASM 内存压测；已提交至 `frontend-phase11`，暂不合入 `main`、不推送、不部署，移交 Codex 最终独立复核。

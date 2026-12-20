@@ -12,6 +12,22 @@
     let currentView = "hub";
     let latestState = null;
     let selectedActionDevice = null;
+    let navActionSeq = 0;
+    let actionModalSeq = 0;
+
+    function cancelPendingNavigation() {
+        navActionSeq += 1;
+    }
+
+    function snapshotDevice(device) {
+        if (!device || !device.id) return null;
+        return {
+            id: device.id,
+            name: device.name || device.id,
+            model_preset: device.model_preset || "pcb_compact",
+            type: device.type || "lamp"
+        };
+    }
 
     function api() {
         return window.SmartLampUI;
@@ -74,38 +90,209 @@
         window.location.href = `/3d/?device_id=${id}&preset=${preset}`;
     }
 
-    // FE02 / B1：离线与停机状态直接拦截选灯；网络或服务异常失败时要求重新校准权威目标
+    // FE02 / B1 / B2：离线与停机直拦，并返回语义明确的结构化采纳结果；过期响应静默忽略不覆盖新反馈
     async function selectDevice(deviceId) {
         const ui = api();
         if (ui?.isSyncHalted?.()) {
-            throw new Error("控制台已锁定或暂停同步，无法切换设备");
+            return {
+                status: "halted",
+                accepted: false,
+                stale: false,
+                reason: "halted",
+                epoch: ui.getDeviceEpoch?.() ?? null,
+                deviceId: ui.getConfirmedDeviceId?.() ?? null,
+                result: null,
+                errorMessage: "控制台已锁定或暂停同步，无法切换设备"
+            };
         }
         if (ui?.isNetworkOffline?.() || navigator.onLine === false) {
             ui?.markNetworkOffline?.("网络已离线，恢复连接并重新确认目标前暂不能切换设备");
-            throw new Error("当前网络已离线，恢复连接并重新确认目标前暂不能切换设备");
+            return {
+                status: "offline",
+                accepted: false,
+                stale: false,
+                reason: "offline",
+                epoch: ui.getDeviceEpoch?.() ?? null,
+                deviceId: ui.getConfirmedDeviceId?.() ?? null,
+                result: null,
+                errorMessage: "当前网络已离线，恢复连接并重新确认目标前暂不能切换设备"
+            };
         }
         const epoch = ui.beginDeviceSwitch(deviceId);
         let settled = false;
         try {
             const result = await ui.post(`/api/devices/${encodeURIComponent(deviceId)}/select`, {});
-            if (result.active_device_id && result.active_device_id !== deviceId) {
+            const returnedId = result?.active_device_id || result?.state?.active_device_id || null;
+            if (returnedId && returnedId !== deviceId) {
                 settled = true;
-                ui.finishDeviceSwitch(epoch, null, false, { revalidate: true });
-                throw new Error(`设备切换结果不一致（期望 ${deviceId}，实际 ${result.active_device_id}）`);
+                const finishRes = ui.finishDeviceSwitch(epoch, null, false, { revalidate: true });
+                if (finishRes?.stale) {
+                    return {
+                        status: "stale",
+                        accepted: false,
+                        stale: true,
+                        reason: finishRes.reason || "stale",
+                        epoch: finishRes.epoch,
+                        deviceId: finishRes.deviceId,
+                        result: null,
+                        errorMessage: null
+                    };
+                }
+                const status = finishRes?.status === "halted" || finishRes?.status === "offline"
+                    ? finishRes.status
+                    : "failed";
+                return {
+                    status,
+                    accepted: false,
+                    stale: false,
+                    reason: status === "failed" ? "target_mismatch" : finishRes.reason,
+                    epoch: finishRes?.epoch ?? ui.getDeviceEpoch(),
+                    deviceId: finishRes?.deviceId ?? ui.getConfirmedDeviceId(),
+                    result: null,
+                    errorMessage: status === "halted"
+                        ? null
+                        : `设备切换结果不一致（期望 ${deviceId}，实际 ${returnedId}）`
+                };
             }
             settled = true;
-            ui.finishDeviceSwitch(epoch, result.state || null, true);
-            return result;
-        } catch (err) {
-            if (!settled) {
-                const shouldRevalidate = !err?.status || err.status >= 500;
-                ui.finishDeviceSwitch(epoch, null, false, { revalidate: shouldRevalidate });
+            const finishRes = ui.finishDeviceSwitch(epoch, result.state || null, true);
+            if (finishRes?.status === "committed" && finishRes.accepted) {
+                return {
+                    status: "committed",
+                    accepted: true,
+                    stale: false,
+                    reason: "committed",
+                    epoch: finishRes.epoch,
+                    deviceId: finishRes.deviceId,
+                    result,
+                    errorMessage: null
+                };
             }
-            throw err;
+            if (finishRes?.status === "revalidating" && finishRes.revalidatePromise) {
+                const synced = await finishRes.revalidatePromise;
+                const confirmedId = ui.getConfirmedDeviceId();
+                const confirmedEpoch = ui.getDeviceEpoch();
+                const confirmedOk = Boolean(
+                    synced &&
+                    confirmedId === deviceId &&
+                    ui.isWriteAllowed() &&
+                    !ui.isSyncHalted() &&
+                    !ui.isNetworkOffline()
+                );
+                if (confirmedOk) {
+                    return {
+                        status: "committed",
+                        accepted: true,
+                        stale: false,
+                        reason: "revalidated_committed",
+                        epoch: confirmedEpoch,
+                        deviceId: confirmedId,
+                        result,
+                        errorMessage: null
+                    };
+                }
+                const status = ui.isSyncHalted()
+                    ? "halted"
+                    : (ui.isNetworkOffline() ? "offline" : "stale");
+                return {
+                    status,
+                    accepted: false,
+                    stale: status === "stale",
+                    reason: status === "stale" ? "revalidation_not_adopted" : status,
+                    epoch: confirmedEpoch,
+                    deviceId: confirmedId,
+                    result: null,
+                    errorMessage: null
+                };
+            }
+            const finalStatus = finishRes?.status || "failed";
+            return {
+                status: finalStatus === "committed" ? "failed" : finalStatus,
+                accepted: false,
+                stale: finalStatus === "stale",
+                reason: finishRes?.reason || finalStatus,
+                epoch: finishRes?.epoch ?? ui.getDeviceEpoch(),
+                deviceId: finishRes?.deviceId ?? ui.getConfirmedDeviceId(),
+                result: null,
+                errorMessage: finalStatus === "offline"
+                    ? "当前网络已离线，恢复连接并重新确认目标前暂不能切换设备"
+                    : (finalStatus === "failed" ? "切换设备未生效" : null)
+            };
+        } catch (err) {
+            const finishRes = settled
+                ? null
+                : ui.finishDeviceSwitch(epoch, null, false, {
+                    revalidate: !err?.status || err.status >= 500 || err.status === 409
+                });
+            if (finishRes?.stale) {
+                return {
+                    status: "stale",
+                    accepted: false,
+                    stale: true,
+                    reason: finishRes.reason || "stale",
+                    epoch: finishRes.epoch,
+                    deviceId: finishRes.deviceId,
+                    result: null,
+                    errorMessage: null
+                };
+            }
+            const status = finishRes?.status === "halted" || finishRes?.status === "offline"
+                ? finishRes.status
+                : "failed";
+            return {
+                status,
+                accepted: false,
+                stale: false,
+                reason: finishRes?.reason || "request_error",
+                epoch: finishRes?.epoch ?? ui.getDeviceEpoch(),
+                deviceId: finishRes?.deviceId ?? ui.getConfirmedDeviceId(),
+                result: null,
+                errorMessage: status === "halted" ? null : (err?.message || "切换设备失败")
+            };
         }
     }
 
+    async function runDeviceNavigation(device, action, options = {}) {
+        const targetDevice = snapshotDevice(device);
+        if (!targetDevice) return false;
+        const { fromModal = false, modalSeq = null } = options;
+        const ui = api();
+        const opToken = ++navActionSeq;
+
+        const outcome = await selectDevice(targetDevice.id);
+        if (opToken !== navActionSeq) return false;
+        if (fromModal && modalSeq !== actionModalSeq) return false;
+        if (outcome.stale || outcome.status === "halted") return false;
+        if (!outcome.accepted || outcome.status !== "committed") {
+            if (outcome.errorMessage && !ui?.isSyncHalted?.()) {
+                ui.toast(outcome.errorMessage || (action === "3d" ? "打开 3D 拆解失败" : "切换设备失败"));
+            }
+            return false;
+        }
+        const stillAuthoritative = Boolean(
+            outcome.deviceId === targetDevice.id &&
+            ui.getConfirmedDeviceId() === targetDevice.id &&
+            ui.getDeviceEpoch() === outcome.epoch &&
+            ui.isWriteAllowed() &&
+            !ui.isSyncHalted() &&
+            !ui.isNetworkOffline()
+        );
+        if (!stillAuthoritative) return false;
+
+        if (action === "3d") {
+            if (targetDevice.type === "gps_tag") return false;
+            if (fromModal) closeActionModal(modalSeq);
+            open3dForDevice(targetDevice);
+            return true;
+        }
+        if (fromModal) closeActionModal(modalSeq);
+        switchView("control");
+        return true;
+    }
+
     function clearSensitiveUi() {
+        cancelPendingNavigation();
+        actionModalSeq += 1;
         const snippetPre = $("#esp32SnippetPre");
         if (snippetPre) snippetPre.textContent = "";
         $("#tokenResultBox")?.classList.add("hidden");
@@ -116,15 +303,26 @@
     }
 
     function openActionModal(device) {
-        selectedActionDevice = device;
-        $("#deviceActionTitle").textContent = device.name;
-        $("#actionDeviceMeta").textContent = `${device.type === "gps_tag" ? "GPS TAG" : "SMARTLAMP"} · ${device.id} · ${device.online ? "在线" : "离线/仿真"}`;
-        $("#actionEnter3dBtn").classList.toggle("hidden", device.type === "gps_tag");
+        const snap = snapshotDevice(device);
+        if (!snap) return;
+        cancelPendingNavigation();
+        actionModalSeq += 1;
+        selectedActionDevice = snap;
+        $("#deviceActionTitle").textContent = snap.name;
+        $("#actionDeviceMeta").textContent = `${snap.type === "gps_tag" ? "GPS TAG" : "SMARTLAMP"} · ${snap.id} · ${device.online ? "在线" : "离线/仿真"}`;
+        $("#actionEnter3dBtn").classList.toggle("hidden", snap.type === "gps_tag");
         $("#deviceActionModal")?.classList.remove("hidden");
     }
 
-    function closeActionModal() {
+    function closeActionModal(expectedModalSeq = null) {
+        if (expectedModalSeq !== null && expectedModalSeq !== actionModalSeq) {
+            return false;
+        }
+        cancelPendingNavigation();
+        actionModalSeq += 1;
+        selectedActionDevice = null;
         $("#deviceActionModal")?.classList.add("hidden");
+        return true;
     }
 
     function showTokenResult(snippet) {
@@ -249,16 +447,8 @@
                 const actBtn = event.target.closest("[data-card-act]");
                 if (actBtn) {
                     event.stopPropagation();
-                    try {
-                        await selectDevice(dev.id);
-                        if (actBtn.dataset.cardAct === "3d") {
-                            open3dForDevice(dev);
-                        } else {
-                            switchView("control");
-                        }
-                    } catch (err) {
-                        api().toast(err.message || "切换设备失败");
-                    }
+                    const action = actBtn.dataset.cardAct === "3d" ? "3d" : "control";
+                    await runDeviceNavigation(dev, action, { fromModal: false });
                     return;
                 }
                 openActionModal(dev);
@@ -281,12 +471,18 @@
     }
 
     function bindEvents() {
-        $("#navHubBtn")?.addEventListener("click", () => switchView("hub"));
-        $("#navControlBtn")?.addEventListener("click", () => switchView("control"));
+        $("#navHubBtn")?.addEventListener("click", () => {
+            cancelPendingNavigation();
+            switchView("hub");
+        });
+        $("#navControlBtn")?.addEventListener("click", () => {
+            cancelPendingNavigation();
+            switchView("control");
+        });
         $("#hubAddDeviceBtn")?.addEventListener("click", openAddDeviceModal);
         $("#closeAddDeviceBtn")?.addEventListener("click", closeAddDeviceModal);
         $("#doneTokenBtn")?.addEventListener("click", closeAddDeviceModal);
-        $("#closeActionModalBtn")?.addEventListener("click", closeActionModal);
+        $("#closeActionModalBtn")?.addEventListener("click", () => closeActionModal());
 
         // 支持按 Esc 关闭非鉴权弹窗
         window.addEventListener("keydown", (event) => {
@@ -315,76 +511,130 @@
             const customId = $("#newDeviceId").value.trim();
             if (customId) payload.id = customId;
             try {
-                const res = await api().post("/api/devices", payload);
-                api().toast(`已添加设备：${res.device.name}`);
+                const ui = api();
+                const res = await ui.post("/api/devices", payload);
+                if (ui.isSyncHalted()) return;
+                ui.toast(`已添加设备：${res.device.name}`);
                 showTokenResult(res.esp32_config_snippet);
-                api().render(await api().requestJson("/api/state?v=2"));
+                const preEpoch = ui.getDeviceEpoch();
+                const fresh = await ui.requestJson("/api/state?v=2");
+                if (
+                    !ui.isSyncHalted() &&
+                    !ui.isNetworkOffline() &&
+                    !ui.isDeviceSwitching() &&
+                    !ui.isRevalidating() &&
+                    !ui.isConflictLocked() &&
+                    ui.getDeviceEpoch() === preEpoch
+                ) {
+                    ui.render(fresh, { expectedEpoch: preEpoch });
+                }
             } catch (err) {
-                api().toast(err.message || "创建设备失败");
+                if (!api()?.isSyncHalted?.()) {
+                    api().toast(err.message || "创建设备失败");
+                }
             }
         });
 
         $("#actionEnterControlBtn")?.addEventListener("click", async () => {
-            if (!selectedActionDevice) return;
-            try {
-                await selectDevice(selectedActionDevice.id);
-                closeActionModal();
-                switchView("control");
-            } catch (err) {
-                api().toast(err.message || "切换设备失败");
-            }
+            const targetDevice = snapshotDevice(selectedActionDevice);
+            if (!targetDevice) return;
+            const modalSeq = actionModalSeq;
+            await runDeviceNavigation(targetDevice, "control", { fromModal: true, modalSeq });
         });
 
         $("#actionEnter3dBtn")?.addEventListener("click", async () => {
-            if (!selectedActionDevice) return;
-            try {
-                await selectDevice(selectedActionDevice.id);
-                open3dForDevice(selectedActionDevice);
-            } catch (err) {
-                api().toast(err.message || "打开 3D 拆解失败");
-            }
+            const targetDevice = snapshotDevice(selectedActionDevice);
+            if (!targetDevice) return;
+            const modalSeq = actionModalSeq;
+            await runDeviceNavigation(targetDevice, "3d", { fromModal: true, modalSeq });
         });
 
         $("#actionRenameBtn")?.addEventListener("click", async () => {
-            if (!selectedActionDevice) return;
-            const nextName = window.prompt("输入新的设备名称：", selectedActionDevice.name);
+            const targetDevice = snapshotDevice(selectedActionDevice);
+            if (!targetDevice) return;
+            const modalSeq = actionModalSeq;
+            const nextName = window.prompt("输入新的设备名称：", targetDevice.name);
             if (!nextName || !nextName.trim()) return;
+            if (modalSeq !== actionModalSeq) return;
+            const ui = api();
             try {
-                await api().requestJson(`/api/devices/${encodeURIComponent(selectedActionDevice.id)}`, {
+                await ui.requestJson(`/api/devices/${encodeURIComponent(targetDevice.id)}`, {
                     method: "PATCH",
                     body: JSON.stringify({ name: nextName.trim() })
                 });
-                closeActionModal();
-                api().render(await api().requestJson("/api/state?v=2"));
-                api().toast("设备名称已更新");
+                if (ui.isSyncHalted()) return;
+                const isSameModal = modalSeq === actionModalSeq;
+                if (isSameModal) {
+                    closeActionModal(modalSeq);
+                }
+                const preEpoch = ui.getDeviceEpoch();
+                const fresh = await ui.requestJson("/api/state?v=2");
+                if (
+                    !ui.isSyncHalted() &&
+                    !ui.isNetworkOffline() &&
+                    !ui.isDeviceSwitching() &&
+                    !ui.isRevalidating() &&
+                    !ui.isConflictLocked() &&
+                    ui.getDeviceEpoch() === preEpoch
+                ) {
+                    ui.render(fresh, { expectedEpoch: preEpoch });
+                }
+                if (isSameModal && !ui.isSyncHalted()) {
+                    ui.toast("设备名称已更新");
+                }
             } catch (err) {
-                api().toast(err.message || "重命名失败");
+                if (modalSeq === actionModalSeq && !ui.isSyncHalted()) {
+                    ui.toast(err.message || "重命名失败");
+                }
             }
         });
 
         $("#actionRotateTokenBtn")?.addEventListener("click", async () => {
-            if (!selectedActionDevice) return;
-            if (!window.confirm(`确定重置「${selectedActionDevice.name}」的连接令牌？旧 ESP32 连接将被立即踢下线，需要重新写入 config.py。`)) return;
+            const targetDevice = snapshotDevice(selectedActionDevice);
+            if (!targetDevice) return;
+            const modalSeq = actionModalSeq;
+            if (!window.confirm(`确定重置「${targetDevice.name}」的连接令牌？旧 ESP32 连接将被立即踢下线，需要重新写入 config.py。`)) return;
+            if (modalSeq !== actionModalSeq) return;
+            const ui = api();
             try {
-                const res = await api().post(`/api/devices/${encodeURIComponent(selectedActionDevice.id)}/token/rotate`, {});
-                closeActionModal();
-                showTokenResult(res.esp32_config_snippet);
-                api().toast("令牌已刷新，请复制新配置烧录到 ESP32");
+                const res = await ui.post(`/api/devices/${encodeURIComponent(targetDevice.id)}/token/rotate`, {});
+                if (ui.isSyncHalted()) return;
+                if (modalSeq === actionModalSeq) {
+                    closeActionModal(modalSeq);
+                    showTokenResult(res.esp32_config_snippet);
+                    ui.toast("令牌已刷新，请复制新配置烧录到 ESP32");
+                }
             } catch (err) {
-                api().toast(err.message || "刷新令牌失败");
+                if (modalSeq === actionModalSeq && !ui.isSyncHalted()) {
+                    ui.toast(err.message || "刷新令牌失败");
+                }
             }
         });
 
         $("#actionDeleteBtn")?.addEventListener("click", async () => {
-            if (!selectedActionDevice) return;
-            if (!window.confirm(`确定删除设备「${selectedActionDevice.name}」？`)) return;
+            const targetDevice = snapshotDevice(selectedActionDevice);
+            if (!targetDevice) return;
+            const modalSeq = actionModalSeq;
+            if (!window.confirm(`确定删除设备「${targetDevice.name}」？`)) return;
+            if (modalSeq !== actionModalSeq) return;
+            const ui = api();
             try {
-                await api().requestJson(`/api/devices/${encodeURIComponent(selectedActionDevice.id)}`, { method: "DELETE" });
-                closeActionModal();
-                await api().startLiveSync();
-                api().toast("设备已删除，已重新校准当前目标");
+                await ui.requestJson(`/api/devices/${encodeURIComponent(targetDevice.id)}`, { method: "DELETE" });
+                if (ui.isSyncHalted()) return;
+                const isSameModal = modalSeq === actionModalSeq;
+                if (isSameModal) {
+                    closeActionModal(modalSeq);
+                }
+                if (!ui.isNetworkOffline() && !ui.isDeviceSwitching()) {
+                    await ui.startLiveSync({ allowResumeFromHalted: false });
+                }
+                if (isSameModal && !ui.isSyncHalted()) {
+                    ui.toast("设备已删除，已重新校准当前目标");
+                }
             } catch (err) {
-                api().toast(err.message || "无法删除设备");
+                if (modalSeq === actionModalSeq && !ui.isSyncHalted()) {
+                    ui.toast(err.message || "无法删除设备");
+                }
             }
         });
 
