@@ -655,14 +655,21 @@
                     <label class="field-label" for="newDeviceId">自定义设备 ID（选填，留空自动生成）</label>
                     <input id="newDeviceId" class="field-input" placeholder="仅限字母/数字/-/_，如 lamp-dorm">
                 </div>
+                <div id="addDeviceStatusText" class="modal-status hidden" role="status" aria-live="polite"></div>
                 <div class="dirty-actions">
                     <button id="submitAddDeviceBtn" class="primary-btn" type="submit">创建设备并生成 ESP32 令牌</button>
                 </div>
             </form>
 
             <div id="tokenResultBox" class="token-result hidden">
-                <div class="token-result-title">✅ 设备令牌已签发（仅本次显示明文，请立即复制烧录进 ESP32）</div>
+                <div id="tokenResultTitle" class="token-result-title">✅ 设备令牌已签发（仅本次显示明文，请立即复制烧录进 ESP32）</div>
+                <div id="tokenResultMeta" class="token-result-meta hidden"></div>
                 <pre id="esp32SnippetPre" class="snippet-pre"></pre>
+                <label class="token-confirm-row" for="confirmTokenSavedCheckbox">
+                    <input id="confirmTokenSavedCheckbox" type="checkbox">
+                    <span>我已复制或妥善保存上方一次性 ESP32 配置片段（关闭后无法再次查看明文）</span>
+                </label>
+                <div id="tokenResultHint" class="modal-status hidden" role="status" aria-live="polite"></div>
                 <div class="dirty-actions">
                     <button id="copySnippetBtn" class="primary-btn" type="button">一键复制 config.py 片段</button>
                     <button id="doneTokenBtn" class="secondary-btn" type="button">完成并返回设备中心</button>
@@ -693,6 +700,7 @@
                     <span class="action-choice-desc">1:1 真实 STL 实体外壳爆炸拆解、51 根逐针接线导航与实时灯光同步</span>
                 </button>
             </div>
+            <div id="actionModalStatusText" class="modal-status hidden" role="status" aria-live="polite"></div>
             <div class="action-footer-tools">
                 <button id="actionRenameBtn" class="secondary-btn" type="button">重命名</button>
                 <button id="actionRotateTokenBtn" class="secondary-btn" type="button">重置 ESP32 连接令牌</button>

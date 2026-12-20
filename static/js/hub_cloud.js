@@ -15,6 +15,176 @@
     let navActionSeq = 0;
     let actionModalSeq = 0;
 
+    // 方案 A+：新增设备弹窗与共用令牌展示区的独立序号、提交锁与互斥状态机
+    const DEFAULT_TOKEN_OP_TIMEOUT_MS = 15000;
+    const DEFAULT_ADD_BTN_TEXT = "创建设备并生成 ESP32 令牌";
+    const DEFAULT_ROTATE_BTN_TEXT = "重置 ESP32 连接令牌";
+    const DEFAULT_ADD_MODAL_TITLE = "添加新的 SmartLamp 生态设备";
+    const ROTATE_MODAL_TITLE = "重置 ESP32 设备连接令牌";
+    const DEFAULT_TOKEN_TITLE_TEXT = "✅ 设备令牌已签发（仅本次显示明文，请立即复制烧录进 ESP32）";
+
+    let addModalSeq = 0;
+    let addSubmitSeq = 0;
+    let rotateTokenSeq = 0;
+    // addModalState: "closed" | "form" | "submitting" | "verifying" | "token"
+    let addModalState = "closed";
+    let activeAddSubmit = null;
+    let activeTokenDisplay = null;
+    let activeRotateOp = null;
+    let verifiedExistingBlock = false;
+
+    function warnLog(msg, err) {
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+            console.warn(msg, err || "");
+        }
+    }
+
+    function scheduleTimer(fn, ms) {
+        if (typeof window.setTimeout === "function") {
+            return window.setTimeout(fn, ms);
+        }
+        return null;
+    }
+
+    function cancelTimer(timerId) {
+        if (timerId !== null && timerId !== undefined && typeof window.clearTimeout === "function") {
+            window.clearTimeout(timerId);
+        }
+    }
+
+    function getTokenOpTimeoutMs() {
+        const override = window.__SMARTLAMP_TOKEN_OP_TIMEOUT_MS__;
+        if (typeof override === "number" && Number.isFinite(override) && override >= 50) {
+            return override;
+        }
+        return DEFAULT_TOKEN_OP_TIMEOUT_MS;
+    }
+
+    function runPromiseWithTimeout(promise, timeoutMs, onTimerId) {
+        return new Promise((resolve, reject) => {
+            let done = false;
+            const timerId = scheduleTimer(() => {
+                if (done) return;
+                done = true;
+                const timeoutErr = new Error("请求响应超时");
+                timeoutErr.code = "REQUEST_TIMEOUT";
+                timeoutErr.isTimeout = true;
+                reject(timeoutErr);
+            }, timeoutMs);
+            if (typeof onTimerId === "function") {
+                onTimerId(timerId);
+            }
+            Promise.resolve(promise).then(
+                (val) => {
+                    if (done) return;
+                    done = true;
+                    cancelTimer(timerId);
+                    resolve(val);
+                },
+                (err) => {
+                    if (done) return;
+                    done = true;
+                    cancelTimer(timerId);
+                    reject(err);
+                }
+            );
+        });
+    }
+
+    function setModalStatus(selector, text, tone = "info") {
+        const el = $(selector);
+        if (!el) return;
+        el.classList.remove("is-info", "is-warn", "is-error", "is-ok");
+        if (!text) {
+            el.textContent = "";
+            el.classList.add("hidden");
+            return;
+        }
+        el.textContent = text;
+        el.classList.add(`is-${tone}`);
+        el.classList.remove("hidden");
+    }
+
+    function isAddSubmitting() {
+        return Boolean(activeAddSubmit && !activeAddSubmit.settled && addModalState === "submitting");
+    }
+
+    function isAddVerifying() {
+        return Boolean(activeAddSubmit && !activeAddSubmit.settled && addModalState === "verifying");
+    }
+
+    function isAddOpBusy() {
+        return isAddSubmitting() || isAddVerifying();
+    }
+
+    function isRotateBusy() {
+        return Boolean(activeRotateOp && !activeRotateOp.settled);
+    }
+
+    function isTokenDisplayUnconfirmed() {
+        return Boolean(addModalState === "token" && activeTokenDisplay && !activeTokenDisplay.confirmedSaved);
+    }
+
+    function isTokenFlowBlockingOtherModals() {
+        return isAddOpBusy() || isRotateBusy() || isTokenDisplayUnconfirmed();
+    }
+
+    function setAddFormLocked(locked, buttonText = DEFAULT_ADD_BTN_TEXT, disableClose = locked) {
+        const nameInput = $("#newDeviceName");
+        const typeSelect = $("#newDeviceType");
+        const presetSelect = $("#newDevicePreset");
+        const idInput = $("#newDeviceId");
+        const submitBtn = $("#submitAddDeviceBtn");
+        const closeBtn = $("#closeAddDeviceBtn");
+        if (nameInput) nameInput.disabled = Boolean(locked);
+        if (typeSelect) typeSelect.disabled = Boolean(locked);
+        if (presetSelect) presetSelect.disabled = Boolean(locked);
+        if (idInput) idInput.disabled = Boolean(locked);
+        if (submitBtn) {
+            submitBtn.disabled = Boolean(locked);
+            submitBtn.textContent = buttonText;
+        }
+        if (closeBtn) closeBtn.disabled = Boolean(disableClose);
+    }
+
+    function setActionModalLocked(locked, rotateBtnText = DEFAULT_ROTATE_BTN_TEXT) {
+        const rotateBtn = $("#actionRotateTokenBtn");
+        const closeBtn = $("#closeActionModalBtn");
+        const ctrlBtn = $("#actionEnterControlBtn");
+        const view3dBtn = $("#actionEnter3dBtn");
+        const renameBtn = $("#actionRenameBtn");
+        const delBtn = $("#actionDeleteBtn");
+        if (rotateBtn) {
+            rotateBtn.disabled = Boolean(locked);
+            rotateBtn.textContent = rotateBtnText;
+        }
+        if (closeBtn) closeBtn.disabled = Boolean(locked);
+        if (ctrlBtn) ctrlBtn.disabled = Boolean(locked);
+        if (view3dBtn) view3dBtn.disabled = Boolean(locked);
+        if (renameBtn) renameBtn.disabled = Boolean(locked);
+        if (delBtn) delBtn.disabled = Boolean(locked);
+    }
+
+    function cancelActiveAddSubmit() {
+        if (activeAddSubmit) {
+            cancelTimer(activeAddSubmit.timerId);
+            cancelTimer(activeAddSubmit.verifyTimerId);
+            activeAddSubmit.timerId = null;
+            activeAddSubmit.verifyTimerId = null;
+            activeAddSubmit.settled = true;
+            activeAddSubmit = null;
+        }
+    }
+
+    function cancelActiveRotateOp() {
+        if (activeRotateOp) {
+            cancelTimer(activeRotateOp.timerId);
+            activeRotateOp.timerId = null;
+            activeRotateOp.settled = true;
+            activeRotateOp = null;
+        }
+    }
+
     function cancelPendingNavigation() {
         navActionSeq += 1;
     }
@@ -255,12 +425,20 @@
     async function runDeviceNavigation(device, action, options = {}) {
         const targetDevice = snapshotDevice(device);
         if (!targetDevice) return false;
+        if (isTokenFlowBlockingOtherModals()) {
+            const ui = api();
+            if (!ui?.isSyncHalted?.()) {
+                ui?.toast?.("当前正在签发或展示一次性设备令牌，请先完成并确认保存后再切换设备");
+            }
+            return false;
+        }
         const { fromModal = false, modalSeq = null } = options;
         const ui = api();
         const opToken = ++navActionSeq;
 
         const outcome = await selectDevice(targetDevice.id);
         if (opToken !== navActionSeq) return false;
+        if (isTokenFlowBlockingOtherModals()) return false;
         if (fromModal && modalSeq !== actionModalSeq) return false;
         if (outcome.stale || outcome.status === "halted") return false;
         if (!outcome.accepted || outcome.status !== "committed") {
@@ -281,51 +459,149 @@
 
         if (action === "3d") {
             if (targetDevice.type === "gps_tag") return false;
-            if (fromModal) closeActionModal(modalSeq);
+            if (fromModal) closeActionModal(modalSeq, { force: true });
             open3dForDevice(targetDevice);
             return true;
         }
-        if (fromModal) closeActionModal(modalSeq);
+        if (fromModal) closeActionModal(modalSeq, { force: true });
         switchView("control");
         return true;
     }
 
     function clearSensitiveUi() {
+        // 登出 / 401 / 停机清理优先级最高，无条件中止在途计时器并清空全部敏感明文与锁
         cancelPendingNavigation();
+        cancelActiveAddSubmit();
+        cancelActiveRotateOp();
         actionModalSeq += 1;
+        addModalSeq += 1;
+        addSubmitSeq += 1;
+        rotateTokenSeq += 1;
+        addModalState = "closed";
+        activeTokenDisplay = null;
+        verifiedExistingBlock = false;
+        selectedActionDevice = null;
+
         const snippetPre = $("#esp32SnippetPre");
         if (snippetPre) snippetPre.textContent = "";
+        const modalTitle = $("#addDeviceTitle");
+        if (modalTitle) modalTitle.textContent = DEFAULT_ADD_MODAL_TITLE;
+        const tokenTitle = $("#tokenResultTitle");
+        if (tokenTitle) tokenTitle.textContent = DEFAULT_TOKEN_TITLE_TEXT;
+        const tokenMeta = $("#tokenResultMeta");
+        if (tokenMeta) {
+            tokenMeta.textContent = "";
+            tokenMeta.classList.add("hidden");
+        }
+        const confirmBox = $("#confirmTokenSavedCheckbox");
+        if (confirmBox) confirmBox.checked = false;
+        setModalStatus("#tokenResultHint", "");
+        setModalStatus("#addDeviceStatusText", "");
+        setModalStatus("#actionModalStatusText", "");
+        setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
+        setActionModalLocked(false, DEFAULT_ROTATE_BTN_TEXT);
         $("#tokenResultBox")?.classList.add("hidden");
         $("#addDeviceForm")?.classList.remove("hidden");
         $("#addDeviceModal")?.classList.add("hidden");
         $("#deviceActionModal")?.classList.add("hidden");
-        selectedActionDevice = null;
     }
 
     function openActionModal(device) {
         const snap = snapshotDevice(device);
-        if (!snap) return;
+        if (!snap) return false;
         cancelPendingNavigation();
+        const ui = api();
+        if (ui?.isSyncHalted?.()) return false;
+        if (isAddOpBusy()) {
+            setModalStatus("#addDeviceStatusText", "正在创建设备，完成前请勿切换到其他设备操作弹窗", "warn");
+            ui?.toast?.("正在创建设备，请等待当前请求完成后再操作");
+            return false;
+        }
+        if (isTokenDisplayUnconfirmed()) {
+            setModalStatus("#tokenResultHint", "请先复制或勾选确认已保存当前一次性 ESP32 配置，再切换到其他设备操作", "warn");
+            ui?.toast?.("请先确认保存当前一次性设备配置后再操作其他设备");
+            return false;
+        }
+        if (isRotateBusy()) {
+            setModalStatus("#actionModalStatusText", "正在重置当前设备连接令牌，请等待结果返回后再切换设备", "warn");
+            ui?.toast?.("正在重置设备连接令牌，请等待当前请求完成");
+            return false;
+        }
+        if (addModalState !== "closed") {
+            closeAddDeviceModal(null, { force: true, skipNavCancel: true });
+        }
         actionModalSeq += 1;
         selectedActionDevice = snap;
+        setActionModalLocked(false, DEFAULT_ROTATE_BTN_TEXT);
+        setModalStatus("#actionModalStatusText", "");
         $("#deviceActionTitle").textContent = snap.name;
         $("#actionDeviceMeta").textContent = `${snap.type === "gps_tag" ? "GPS TAG" : "SMARTLAMP"} · ${snap.id} · ${device.online ? "在线" : "离线/仿真"}`;
         $("#actionEnter3dBtn").classList.toggle("hidden", snap.type === "gps_tag");
         $("#deviceActionModal")?.classList.remove("hidden");
+        return true;
     }
 
-    function closeActionModal(expectedModalSeq = null) {
+    function closeActionModal(expectedModalSeq = null, options = {}) {
+        const { force = false, skipNavCancel = false } = options;
         if (expectedModalSeq !== null && expectedModalSeq !== actionModalSeq) {
             return false;
         }
-        cancelPendingNavigation();
+        if (!force && isRotateBusy()) {
+            setModalStatus("#actionModalStatusText", "正在重置连接令牌，完成前暂不可关闭，以免丢失新签发的明文配置", "warn");
+            api()?.toast?.("正在重置连接令牌，完成前暂不可关闭");
+            return false;
+        }
+        cancelActiveRotateOp();
+        rotateTokenSeq += 1;
+        if (!skipNavCancel) {
+            cancelPendingNavigation();
+        }
         actionModalSeq += 1;
         selectedActionDevice = null;
+        setActionModalLocked(false, DEFAULT_ROTATE_BTN_TEXT);
+        setModalStatus("#actionModalStatusText", "");
         $("#deviceActionModal")?.classList.add("hidden");
         return true;
     }
 
-    function showTokenResult(snippet) {
+    function showTokenResult(snippet, meta = {}) {
+        const device = meta.device || null;
+        const kind = meta.kind === "rotate" ? "rotate" : "create";
+        const deviceName = device?.name || meta.deviceName || "未知设备";
+        const deviceId = device?.id || meta.deviceId || "—";
+        const modalSeq = typeof meta.modalSeq === "number" ? meta.modalSeq : addModalSeq;
+
+        addModalState = "token";
+        verifiedExistingBlock = false;
+        activeTokenDisplay = {
+            modalSeq,
+            kind,
+            deviceId,
+            deviceName,
+            confirmedSaved: false
+        };
+
+        const modalTitle = $("#addDeviceTitle");
+        if (modalTitle) {
+            modalTitle.textContent = kind === "rotate" ? ROTATE_MODAL_TITLE : DEFAULT_ADD_MODAL_TITLE;
+        }
+        const titleEl = $("#tokenResultTitle");
+        if (titleEl) {
+            titleEl.textContent = kind === "rotate"
+                ? "✅ 连接令牌已重置（仅本次显示明文，请立即复制烧录进 ESP32）"
+                : DEFAULT_TOKEN_TITLE_TEXT;
+        }
+        const metaEl = $("#tokenResultMeta");
+        if (metaEl) {
+            metaEl.textContent = `归属设备：${deviceName}（ID: ${deviceId}） · ${kind === "rotate" ? "重置连接令牌" : "新增设备签发"}`;
+            metaEl.classList.remove("hidden");
+        }
+        const confirmBox = $("#confirmTokenSavedCheckbox");
+        if (confirmBox) confirmBox.checked = false;
+        setModalStatus("#tokenResultHint", "关闭前请点击「一键复制」或勾选上方确认框，避免丢失唯一一次明文配置。", "info");
+
+        const closeBtn = $("#closeAddDeviceBtn");
+        if (closeBtn) closeBtn.disabled = false;
         $("#addDeviceForm")?.classList.add("hidden");
         $("#tokenResultBox")?.classList.remove("hidden");
         $("#esp32SnippetPre").textContent = snippet;
@@ -333,18 +609,160 @@
     }
 
     function openAddDeviceModal() {
+        // 顶栏与卡片双入口打开均立即取消任何在途旧导航
+        cancelPendingNavigation();
+        const ui = api();
+        if (ui?.isSyncHalted?.()) return false;
+        if (isAddSubmitting()) {
+            setModalStatus("#addDeviceStatusText", "正在创建设备，请等待当前请求完成后再重新操作", "warn");
+            ui?.toast?.("正在创建设备，请等待当前请求完成");
+            return false;
+        }
+        if (isAddVerifying()) {
+            setModalStatus("#addDeviceStatusText", "正在核实服务端设备状态，请稍候或先关闭当前窗口", "warn");
+            ui?.toast?.("正在核实服务端设备状态，请稍候");
+            return false;
+        }
+        if (isTokenDisplayUnconfirmed()) {
+            setModalStatus("#tokenResultHint", "当前有尚未确认保存的一次性设备配置，请先复制或勾选确认已保存后再新建设备", "warn");
+            ui?.toast?.("请先确认保存当前一次性设备配置后再添加新设备");
+            return false;
+        }
+        if (isRotateBusy()) {
+            setModalStatus("#actionModalStatusText", "正在重置设备连接令牌，完成前请勿打开新增设备弹窗", "warn");
+            ui?.toast?.("正在重置设备连接令牌，请等待当前请求完成");
+            return false;
+        }
+        if (!$("#deviceActionModal")?.classList.contains("hidden")) {
+            closeActionModal(null, { force: true, skipNavCancel: true });
+        }
+
+        cancelActiveAddSubmit();
+        addModalSeq += 1;
+        addModalState = "form";
+        activeTokenDisplay = null;
+        verifiedExistingBlock = false;
+
         $("#addDeviceForm")?.reset();
+        setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
+        setModalStatus("#addDeviceStatusText", "");
+        setModalStatus("#tokenResultHint", "");
+        const modalTitle = $("#addDeviceTitle");
+        if (modalTitle) modalTitle.textContent = DEFAULT_ADD_MODAL_TITLE;
+        const tokenTitle = $("#tokenResultTitle");
+        if (tokenTitle) tokenTitle.textContent = DEFAULT_TOKEN_TITLE_TEXT;
+        const tokenMeta = $("#tokenResultMeta");
+        if (tokenMeta) {
+            tokenMeta.textContent = "";
+            tokenMeta.classList.add("hidden");
+        }
+        const confirmBox = $("#confirmTokenSavedCheckbox");
+        if (confirmBox) confirmBox.checked = false;
         $("#addDeviceForm")?.classList.remove("hidden");
         $("#tokenResultBox")?.classList.add("hidden");
         if ($("#esp32SnippetPre")) $("#esp32SnippetPre").textContent = "";
         $("#addDeviceModal")?.classList.remove("hidden");
         $("#newDeviceName")?.focus();
+        return true;
     }
 
-    function closeAddDeviceModal() {
+    function closeAddDeviceModal(expectedModalSeq = null, options = {}) {
+        const { force = false, skipNavCancel = false } = options;
+        if (expectedModalSeq !== null && expectedModalSeq !== addModalSeq) {
+            return false;
+        }
+        if (!force) {
+            if (isAddSubmitting()) {
+                setModalStatus("#addDeviceStatusText", "正在创建设备并签发一次性令牌，完成前暂不可关闭，以免丢失明文配置", "warn");
+                api()?.toast?.("正在创建设备，完成前暂不可关闭");
+                return false;
+            }
+            if (isTokenDisplayUnconfirmed()) {
+                setModalStatus("#tokenResultHint", "请先点击「一键复制」或勾选「我已保存」确认后再关闭，关闭后将无法再次查看明文令牌", "warn");
+                api()?.toast?.("请先复制或勾选确认已保存一次性配置后再关闭");
+                const confirmBox = $("#confirmTokenSavedCheckbox");
+                if (confirmBox && typeof confirmBox.focus === "function") confirmBox.focus();
+                return false;
+            }
+        }
+
+        cancelActiveAddSubmit();
+        addModalSeq += 1;
+        addSubmitSeq += 1;
+        addModalState = "closed";
+        activeTokenDisplay = null;
+        verifiedExistingBlock = false;
+        if (!skipNavCancel) {
+            cancelPendingNavigation();
+        }
         if ($("#esp32SnippetPre")) $("#esp32SnippetPre").textContent = "";
+        const modalTitle = $("#addDeviceTitle");
+        if (modalTitle) modalTitle.textContent = DEFAULT_ADD_MODAL_TITLE;
+        const tokenTitle = $("#tokenResultTitle");
+        if (tokenTitle) tokenTitle.textContent = DEFAULT_TOKEN_TITLE_TEXT;
+        const tokenMeta = $("#tokenResultMeta");
+        if (tokenMeta) {
+            tokenMeta.textContent = "";
+            tokenMeta.classList.add("hidden");
+        }
+        const confirmBox = $("#confirmTokenSavedCheckbox");
+        if (confirmBox) confirmBox.checked = false;
+        setModalStatus("#tokenResultHint", "");
+        setModalStatus("#addDeviceStatusText", "");
+        setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
         $("#tokenResultBox")?.classList.add("hidden");
+        $("#addDeviceForm")?.classList.remove("hidden");
         $("#addDeviceModal")?.classList.add("hidden");
+        return true;
+    }
+
+    async function refreshStateIfSafe(ui, preEpoch, fresh = null, timeoutMs = null) {
+        const fetchPromise = fresh ? Promise.resolve(fresh) : ui.requestJson("/api/state?v=2");
+        const snapshot = (!fresh && typeof timeoutMs === "number" && timeoutMs > 0)
+            ? await runPromiseWithTimeout(fetchPromise, timeoutMs)
+            : await fetchPromise;
+        if (
+            snapshot &&
+            !ui.isSyncHalted() &&
+            !ui.isNetworkOffline() &&
+            !ui.isDeviceSwitching() &&
+            !ui.isRevalidating() &&
+            !ui.isConflictLocked() &&
+            ui.getDeviceEpoch() === preEpoch
+        ) {
+            ui.render(snapshot, { expectedEpoch: preEpoch });
+        }
+        return snapshot;
+    }
+
+    async function verifyDeviceStateAfterTimeout(ui, op, payload, preEpoch) {
+        try {
+            const verifyTimeoutMs = Math.min(getTokenOpTimeoutMs(), 8000);
+            const fresh = await runPromiseWithTimeout(
+                ui.requestJson("/api/state?v=2"),
+                verifyTimeoutMs,
+                (timerId) => { op.verifyTimerId = timerId; }
+            );
+            if (ui.isSyncHalted() || op.settled || op.modalSeq !== addModalSeq || op.submitSeq !== addSubmitSeq) {
+                return null;
+            }
+            try {
+                await refreshStateIfSafe(ui, preEpoch, fresh);
+            } catch (renderErr) {
+                warnLog("[SmartLampHub] 超时核实后刷新视图异常：", renderErr);
+            }
+            const devices = Array.isArray(fresh?.devices) ? fresh.devices : [];
+            let foundDevice = null;
+            if (payload.id) {
+                foundDevice = devices.find((d) => d.id === payload.id) || null;
+            }
+            if (!foundDevice) {
+                foundDevice = devices.find((d) => !op.beforeDeviceIds.has(d.id) && d.name === payload.name) || null;
+            }
+            return { ok: true, foundDevice, state: fresh };
+        } catch (verifyErr) {
+            return { ok: false, error: verifyErr?.message || "无法连接服务器" };
+        }
     }
 
     function renderHub(state) {
@@ -479,12 +897,32 @@
             cancelPendingNavigation();
             switchView("control");
         });
-        $("#hubAddDeviceBtn")?.addEventListener("click", openAddDeviceModal);
-        $("#closeAddDeviceBtn")?.addEventListener("click", closeAddDeviceModal);
-        $("#doneTokenBtn")?.addEventListener("click", closeAddDeviceModal);
+        $("#hubAddDeviceBtn")?.addEventListener("click", () => openAddDeviceModal());
+        $("#closeAddDeviceBtn")?.addEventListener("click", () => closeAddDeviceModal());
+        $("#doneTokenBtn")?.addEventListener("click", () => closeAddDeviceModal());
         $("#closeActionModalBtn")?.addEventListener("click", () => closeActionModal());
 
-        // 支持按 Esc 关闭非鉴权弹窗
+        $("#confirmTokenSavedCheckbox")?.addEventListener("change", (event) => {
+            if (!activeTokenDisplay || addModalState !== "token") return;
+            const checked = Boolean(event?.target?.checked ?? $("#confirmTokenSavedCheckbox")?.checked);
+            activeTokenDisplay.confirmedSaved = checked;
+            if (checked) {
+                setModalStatus("#tokenResultHint", "已确认保存一次性 ESP32 配置，现在可安全关闭窗口。", "ok");
+            } else {
+                setModalStatus("#tokenResultHint", "关闭前请点击「一键复制」或勾选上方确认框，避免丢失唯一一次明文配置。", "info");
+            }
+        });
+
+        const clearExistingBlockOnEdit = () => {
+            if (!verifiedExistingBlock || addModalState !== "form" || isAddOpBusy()) return;
+            verifiedExistingBlock = false;
+            setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
+            setModalStatus("#addDeviceStatusText", "已修改表单内容，可重新提交创建新设备。", "info");
+        };
+        $("#newDeviceName")?.addEventListener("input", clearExistingBlockOnEdit);
+        $("#newDeviceId")?.addEventListener("input", clearExistingBlockOnEdit);
+
+        // 支持按 Esc 关闭非鉴权弹窗（受创建提交锁、重置令牌锁与一次性令牌确认保存保护）
         window.addEventListener("keydown", (event) => {
             if (event.key !== "Escape") return;
             if (!$("#addDeviceModal")?.classList.contains("hidden")) closeAddDeviceModal();
@@ -493,49 +931,210 @@
 
         $("#copySnippetBtn")?.addEventListener("click", async () => {
             const text = $("#esp32SnippetPre")?.textContent || "";
+            const modalSeq = addModalSeq;
             try {
                 await navigator.clipboard.writeText(text);
+                if (api()?.isSyncHalted?.() || modalSeq !== addModalSeq || addModalState !== "token" || !activeTokenDisplay) {
+                    return;
+                }
+                activeTokenDisplay.confirmedSaved = true;
+                const confirmBox = $("#confirmTokenSavedCheckbox");
+                if (confirmBox) confirmBox.checked = true;
+                setModalStatus("#tokenResultHint", "已复制 config.py 片段并自动确认保存，现在可安全关闭窗口。", "ok");
                 api().toast("已复制 ESP32 config.py 配置片段，可直接粘贴烧录");
             } catch (_) {
+                if (api()?.isSyncHalted?.() || modalSeq !== addModalSeq || addModalState !== "token") return;
+                setModalStatus("#tokenResultHint", "自动复制受限，请手动选中上方代码复制后，再勾选「我已保存」关闭。", "warn");
                 api().toast("请手动选中框内代码复制");
             }
         });
 
         $("#addDeviceForm")?.addEventListener("submit", async (event) => {
             event.preventDefault();
+            const ui = api();
+            if (!ui || ui.isSyncHalted?.()) return;
+
+            if (isAddSubmitting()) {
+                setModalStatus("#addDeviceStatusText", "正在创建设备，请等待当前请求完成，请勿重复提交", "warn");
+                ui.toast("正在创建设备，请勿重复提交");
+                return;
+            }
+            if (isAddVerifying()) {
+                setModalStatus("#addDeviceStatusText", "正在核实服务端设备状态，请稍候，请勿重复提交", "warn");
+                ui.toast("正在核实服务端设备状态，请勿重复提交");
+                return;
+            }
+            if (isRotateBusy()) {
+                setModalStatus("#addDeviceStatusText", "当前正在重置另一台设备令牌，请等待完成后再提交", "warn");
+                ui.toast("正在重置设备连接令牌，请稍候");
+                return;
+            }
+            if (verifiedExistingBlock) {
+                setModalStatus("#addDeviceStatusText", "已核实该设备在服务端存在，请勿重复创建；请关闭窗口后在设备菜单重置令牌，或修改名称/ID 新建其他设备。", "warn");
+                ui.toast("设备已存在，请勿重复创建");
+                return;
+            }
+            if (addModalState !== "form" || $("#addDeviceModal")?.classList.contains("hidden")) {
+                return;
+            }
+            if (ui.isNetworkOffline?.() || navigator.onLine === false) {
+                setModalStatus("#addDeviceStatusText", "当前网络已离线，请待连接恢复后再创建设备。", "error");
+                ui.toast("当前网络已离线，无法创建设备");
+                return;
+            }
+
             const payload = {
-                name: $("#newDeviceName").value.trim(),
-                type: $("#newDeviceType").value,
-                model_preset: $("#newDevicePreset").value
+                name: ($("#newDeviceName")?.value || "").trim(),
+                type: $("#newDeviceType")?.value || "smartlamp",
+                model_preset: $("#newDevicePreset")?.value || "pcb_compact"
             };
-            const customId = $("#newDeviceId").value.trim();
+            if (!payload.name) {
+                setModalStatus("#addDeviceStatusText", "请输入设备显示名称后再提交。", "warn");
+                $("#newDeviceName")?.focus();
+                return;
+            }
+            const customId = ($("#newDeviceId")?.value || "").trim();
             if (customId) payload.id = customId;
+
+            cancelPendingNavigation();
+            const myModalSeq = addModalSeq;
+            const mySubmitSeq = ++addSubmitSeq;
+            const preEpoch = ui.getDeviceEpoch();
+            const beforeDeviceIds = new Set(
+                (Array.isArray(latestState?.devices) ? latestState.devices : [])
+                    .map((d) => d?.id)
+                    .filter(Boolean)
+            );
+            const op = {
+                modalSeq: myModalSeq,
+                submitSeq: mySubmitSeq,
+                draftName: payload.name,
+                customId: customId || null,
+                beforeDeviceIds,
+                timerId: null,
+                verifyTimerId: null,
+                settled: false
+            };
+            activeAddSubmit = op;
+            addModalState = "submitting";
+            setAddFormLocked(true, "正在创建设备并签发令牌...", true);
+            setModalStatus(
+                "#addDeviceStatusText",
+                `正在创建设备「${payload.name}」并生成一次性 ESP32 令牌，请稍候（创建期间暂不可关闭）...`,
+                "info"
+            );
+
             try {
-                const ui = api();
-                const res = await ui.post("/api/devices", payload);
-                if (ui.isSyncHalted()) return;
-                ui.toast(`已添加设备：${res.device.name}`);
-                showTokenResult(res.esp32_config_snippet);
-                const preEpoch = ui.getDeviceEpoch();
-                const fresh = await ui.requestJson("/api/state?v=2");
-                if (
-                    !ui.isSyncHalted() &&
-                    !ui.isNetworkOffline() &&
-                    !ui.isDeviceSwitching() &&
-                    !ui.isRevalidating() &&
-                    !ui.isConflictLocked() &&
-                    ui.getDeviceEpoch() === preEpoch
-                ) {
-                    ui.render(fresh, { expectedEpoch: preEpoch });
+                const res = await runPromiseWithTimeout(
+                    ui.post("/api/devices", payload),
+                    getTokenOpTimeoutMs(),
+                    (timerId) => { op.timerId = timerId; }
+                );
+                if (ui.isSyncHalted?.() || op.settled || myModalSeq !== addModalSeq || mySubmitSeq !== addSubmitSeq) {
+                    return;
+                }
+                op.settled = true;
+                cancelTimer(op.timerId);
+                op.timerId = null;
+                if (activeAddSubmit === op) activeAddSubmit = null;
+
+                const createdDevice = res?.device || { id: payload.id || "—", name: payload.name };
+                const snippet = typeof res?.esp32_config_snippet === "string" ? res.esp32_config_snippet : "";
+                if (!snippet) {
+                    addModalState = "form";
+                    setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
+                    setModalStatus(
+                        "#addDeviceStatusText",
+                        `设备「${createdDevice.name}」响应缺少一次性配置片段，请先关闭窗口核实设备中心列表并按需重置令牌。`,
+                        "error"
+                    );
+                    ui.toast("创建响应异常：未返回 ESP32 配置片段");
+                    return;
+                }
+
+                ui.toast(`已添加设备：${createdDevice.name}`);
+                showTokenResult(snippet, {
+                    device: createdDevice,
+                    kind: "create",
+                    modalSeq: myModalSeq
+                });
+                try {
+                    await refreshStateIfSafe(ui, preEpoch);
+                } catch (refreshErr) {
+                    warnLog("[SmartLampHub] 新增设备后刷新状态失败：", refreshErr);
                 }
             } catch (err) {
-                if (!api()?.isSyncHalted?.()) {
-                    api().toast(err.message || "创建设备失败");
+                if (ui.isSyncHalted?.() || op.settled || myModalSeq !== addModalSeq || mySubmitSeq !== addSubmitSeq) {
+                    return;
                 }
+                cancelTimer(op.timerId);
+                op.timerId = null;
+
+                if (err?.isTimeout) {
+                    // 超时绝不永久锁死：立即开放关闭能力，同时先核实服务端是否已建出设备
+                    addModalState = "verifying";
+                    setAddFormLocked(true, "正在核实服务端设备状态...", false);
+                    setModalStatus(
+                        "#addDeviceStatusText",
+                        `创建设备「${payload.name}」响应超时，结果未知。已解除关闭锁定，正在核实服务端设备状态...`,
+                        "warn"
+                    );
+                    const verify = await verifyDeviceStateAfterTimeout(ui, op, payload, preEpoch);
+                    if (!verify || ui.isSyncHalted?.() || op.settled || myModalSeq !== addModalSeq || mySubmitSeq !== addSubmitSeq) {
+                        return;
+                    }
+                    op.settled = true;
+                    cancelTimer(op.verifyTimerId);
+                    op.verifyTimerId = null;
+                    if (activeAddSubmit === op) activeAddSubmit = null;
+                    addModalState = "form";
+
+                    if (verify.ok && verify.foundDevice) {
+                        verifiedExistingBlock = true;
+                        setAddFormLocked(false, "设备已创建，请关闭后重置令牌", false);
+                        const submitBtn = $("#submitAddDeviceBtn");
+                        if (submitBtn) submitBtn.disabled = true;
+                        setModalStatus(
+                            "#addDeviceStatusText",
+                            `核实结果：设备「${verify.foundDevice.name}」（ID: ${verify.foundDevice.id}）已在服务端创建成功，但本次一次性明文令牌未收到。请关闭此窗口并在该设备菜单中点击「重置 ESP32 连接令牌」重新签发，切勿重复创建。`,
+                            "warn"
+                        );
+                        ui.toast(`核实到设备「${verify.foundDevice.name}」已创建，请重置令牌获取配置`);
+                    } else if (verify.ok) {
+                        verifiedExistingBlock = false;
+                        setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
+                        setModalStatus(
+                            "#addDeviceStatusText",
+                            `创建请求已超时，已核实设备中心尚未生成「${payload.name}」。您可检查网络后重新提交，或关闭窗口。`,
+                            "error"
+                        );
+                        ui.toast("创建设备超时，已核实未创建，可重试或关闭");
+                    } else {
+                        verifiedExistingBlock = false;
+                        setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
+                        setModalStatus(
+                            "#addDeviceStatusText",
+                            `创建请求超时且核实设备状态失败（${verify.error}），结果仍未知。已解除窗口锁定，请先核实设备中心列表后再决定是否重试，避免重复创建。`,
+                            "error"
+                        );
+                        ui.toast("创建超时且无法核实状态，请先核实设备列表再重试");
+                    }
+                    return;
+                }
+
+                op.settled = true;
+                if (activeAddSubmit === op) activeAddSubmit = null;
+                addModalState = "form";
+                verifiedExistingBlock = false;
+                setAddFormLocked(false, DEFAULT_ADD_BTN_TEXT, false);
+                const msg = err?.message || "创建设备失败";
+                setModalStatus("#addDeviceStatusText", `创建失败：${msg}。可修正后重新提交或关闭窗口。`, "error");
+                ui.toast(msg);
             }
         });
 
         $("#actionEnterControlBtn")?.addEventListener("click", async () => {
+            if (isRotateBusy()) return;
             const targetDevice = snapshotDevice(selectedActionDevice);
             if (!targetDevice) return;
             const modalSeq = actionModalSeq;
@@ -543,6 +1142,7 @@
         });
 
         $("#actionEnter3dBtn")?.addEventListener("click", async () => {
+            if (isRotateBusy()) return;
             const targetDevice = snapshotDevice(selectedActionDevice);
             if (!targetDevice) return;
             const modalSeq = actionModalSeq;
@@ -550,12 +1150,13 @@
         });
 
         $("#actionRenameBtn")?.addEventListener("click", async () => {
+            if (isRotateBusy()) return;
             const targetDevice = snapshotDevice(selectedActionDevice);
             if (!targetDevice) return;
             const modalSeq = actionModalSeq;
             const nextName = window.prompt("输入新的设备名称：", targetDevice.name);
             if (!nextName || !nextName.trim()) return;
-            if (modalSeq !== actionModalSeq) return;
+            if (modalSeq !== actionModalSeq || isRotateBusy()) return;
             const ui = api();
             try {
                 await ui.requestJson(`/api/devices/${encodeURIComponent(targetDevice.id)}`, {
@@ -568,17 +1169,7 @@
                     closeActionModal(modalSeq);
                 }
                 const preEpoch = ui.getDeviceEpoch();
-                const fresh = await ui.requestJson("/api/state?v=2");
-                if (
-                    !ui.isSyncHalted() &&
-                    !ui.isNetworkOffline() &&
-                    !ui.isDeviceSwitching() &&
-                    !ui.isRevalidating() &&
-                    !ui.isConflictLocked() &&
-                    ui.getDeviceEpoch() === preEpoch
-                ) {
-                    ui.render(fresh, { expectedEpoch: preEpoch });
-                }
+                await refreshStateIfSafe(ui, preEpoch);
                 if (isSameModal && !ui.isSyncHalted()) {
                     ui.toast("设备名称已更新");
                 }
@@ -590,33 +1181,132 @@
         });
 
         $("#actionRotateTokenBtn")?.addEventListener("click", async () => {
+            const ui = api();
+            if (!ui || ui.isSyncHalted?.()) return;
+            if (isRotateBusy()) {
+                setModalStatus("#actionModalStatusText", "正在重置连接令牌，请等待当前请求完成，勿重复点击", "warn");
+                ui.toast("正在重置连接令牌，请勿重复操作");
+                return;
+            }
+            if (isAddOpBusy() || isTokenDisplayUnconfirmed()) {
+                setModalStatus("#actionModalStatusText", "新增设备或一次性令牌展示正在进行，请先完成并确认保存后再重置令牌", "warn");
+                ui.toast("当前有未完成的一次性令牌流程，暂不能重置令牌");
+                return;
+            }
             const targetDevice = snapshotDevice(selectedActionDevice);
             if (!targetDevice) return;
             const modalSeq = actionModalSeq;
             if (!window.confirm(`确定重置「${targetDevice.name}」的连接令牌？旧 ESP32 连接将被立即踢下线，需要重新写入 config.py。`)) return;
-            if (modalSeq !== actionModalSeq) return;
-            const ui = api();
+            if (modalSeq !== actionModalSeq || ui.isSyncHalted?.() || isRotateBusy() || isAddOpBusy() || isTokenDisplayUnconfirmed()) return;
+            if (ui.isNetworkOffline?.() || navigator.onLine === false) {
+                setModalStatus("#actionModalStatusText", "当前网络已离线，请恢复连接后再重置令牌。", "error");
+                ui.toast("当前网络已离线，无法重置令牌");
+                return;
+            }
+
+            cancelPendingNavigation();
+            const myRotateSeq = ++rotateTokenSeq;
+            const preEpoch = ui.getDeviceEpoch();
+            const rotateOp = {
+                modalSeq,
+                rotateSeq: myRotateSeq,
+                deviceId: targetDevice.id,
+                deviceName: targetDevice.name,
+                timerId: null,
+                settled: false
+            };
+            activeRotateOp = rotateOp;
+            setActionModalLocked(true, "正在重置连接令牌...");
+            setModalStatus(
+                "#actionModalStatusText",
+                `正在重置「${targetDevice.name}」（ID: ${targetDevice.id}）的连接令牌，请稍候（完成前暂不可关闭）...`,
+                "info"
+            );
+
             try {
-                const res = await ui.post(`/api/devices/${encodeURIComponent(targetDevice.id)}/token/rotate`, {});
-                if (ui.isSyncHalted()) return;
-                if (modalSeq === actionModalSeq) {
-                    closeActionModal(modalSeq);
-                    showTokenResult(res.esp32_config_snippet);
-                    ui.toast("令牌已刷新，请复制新配置烧录到 ESP32");
+                const res = await runPromiseWithTimeout(
+                    ui.post(`/api/devices/${encodeURIComponent(targetDevice.id)}/token/rotate`, {}),
+                    getTokenOpTimeoutMs(),
+                    (timerId) => { rotateOp.timerId = timerId; }
+                );
+                if (ui.isSyncHalted?.() || rotateOp.settled || modalSeq !== actionModalSeq || myRotateSeq !== rotateTokenSeq) {
+                    return;
+                }
+                rotateOp.settled = true;
+                cancelTimer(rotateOp.timerId);
+                rotateOp.timerId = null;
+                if (activeRotateOp === rotateOp) activeRotateOp = null;
+
+                const rotatedDevice = res?.device || targetDevice;
+                const snippet = typeof res?.esp32_config_snippet === "string" ? res.esp32_config_snippet : "";
+                if (!snippet) {
+                    setActionModalLocked(false, DEFAULT_ROTATE_BTN_TEXT);
+                    setModalStatus("#actionModalStatusText", "重置响应缺少 ESP32 配置片段，请刷新设备状态后重试。", "error");
+                    ui.toast("刷新令牌失败：响应缺少配置片段");
+                    return;
+                }
+
+                closeActionModal(modalSeq, { force: true, skipNavCancel: true });
+                addModalSeq += 1;
+                showTokenResult(snippet, {
+                    device: rotatedDevice,
+                    kind: "rotate",
+                    modalSeq: addModalSeq
+                });
+                ui.toast(`令牌已刷新（${rotatedDevice.name}），请复制并确认保存后再关闭`);
+                try {
+                    await refreshStateIfSafe(ui, preEpoch);
+                } catch (refreshErr) {
+                    warnLog("[SmartLampHub] 重置令牌后刷新状态失败：", refreshErr);
                 }
             } catch (err) {
-                if (modalSeq === actionModalSeq && !ui.isSyncHalted()) {
-                    ui.toast(err.message || "刷新令牌失败");
+                if (ui.isSyncHalted?.() || rotateOp.settled || modalSeq !== actionModalSeq || myRotateSeq !== rotateTokenSeq) {
+                    return;
                 }
+                rotateOp.settled = true;
+                cancelTimer(rotateOp.timerId);
+                rotateOp.timerId = null;
+                if (activeRotateOp === rotateOp) activeRotateOp = null;
+                setActionModalLocked(false, DEFAULT_ROTATE_BTN_TEXT);
+
+                if (err?.isTimeout) {
+                    setModalStatus(
+                        "#actionModalStatusText",
+                        `重置「${targetDevice.name}」令牌超时，结果未知：旧 ESP32 连接可能已失效。已解除窗口锁定，正在核实设备状态，请核实后再决定是否重新重置。`,
+                        "warn"
+                    );
+                    ui.toast("重置令牌超时，结果未知，已解除锁定，请先核实设备状态");
+                    try {
+                        const fresh = await refreshStateIfSafe(ui, preEpoch, null, Math.min(getTokenOpTimeoutMs(), 8000));
+                        if (!ui.isSyncHalted?.() && modalSeq === actionModalSeq) {
+                            const devNow = (Array.isArray(fresh?.devices) ? fresh.devices : []).find((d) => d.id === targetDevice.id);
+                            if (devNow) {
+                                setModalStatus(
+                                    "#actionModalStatusText",
+                                    `重置「${targetDevice.name}」令牌超时，已核实当前状态：${devNow.online ? "在线" : "离线/待重连"}（${devNow.has_token ? "已签发令牌" : "无令牌"}）。旧明文未收到，如需重新烧录请再次重置令牌或关闭窗口。`,
+                                    "warn"
+                                );
+                            }
+                        }
+                    } catch (refreshErr) {
+                        warnLog("[SmartLampHub] 重置令牌超时后核实状态失败：", refreshErr);
+                    }
+                    return;
+                }
+
+                const msg = err?.message || "刷新令牌失败";
+                setModalStatus("#actionModalStatusText", `重置令牌失败：${msg}`, "error");
+                ui.toast(msg);
             }
         });
 
         $("#actionDeleteBtn")?.addEventListener("click", async () => {
+            if (isRotateBusy()) return;
             const targetDevice = snapshotDevice(selectedActionDevice);
             if (!targetDevice) return;
             const modalSeq = actionModalSeq;
             if (!window.confirm(`确定删除设备「${targetDevice.name}」？`)) return;
-            if (modalSeq !== actionModalSeq) return;
+            if (modalSeq !== actionModalSeq || isRotateBusy()) return;
             const ui = api();
             try {
                 await ui.requestJson(`/api/devices/${encodeURIComponent(targetDevice.id)}`, { method: "DELETE" });
@@ -660,6 +1350,8 @@
         });
 
         $("#logoutBtn")?.addEventListener("click", async () => {
+            // 最高优先级：立即同步清空全部明文、锁与定时器，不留异步空窗
+            clearSensitiveUi();
             try {
                 // 先在会话尚有效时发送一次客户端视觉失活（若有活跃镜头），再清理同步并登出
                 await api().stopAllSync({ notifyServer: true });
@@ -688,10 +1380,30 @@
             $("#authPasswordInput")?.focus();
         });
 
+        window.addEventListener("pagehide", () => {
+            cancelActiveAddSubmit();
+            cancelActiveRotateOp();
+        });
+
         window.addEventListener("smartlamp:state", (event) => {
             renderHub(event.detail);
         });
     }
+
+    window.SmartLampHub = {
+        getAddModalState: () => ({
+            state: addModalState,
+            addModalSeq,
+            addSubmitSeq,
+            actionModalSeq,
+            rotateTokenSeq,
+            submitting: isAddSubmitting(),
+            verifying: isAddVerifying(),
+            rotating: isRotateBusy(),
+            verifiedExistingBlock,
+            tokenDisplay: activeTokenDisplay ? { ...activeTokenDisplay } : null
+        })
+    };
 
     const params = new URLSearchParams(window.location.search);
     const savedView = (() => {

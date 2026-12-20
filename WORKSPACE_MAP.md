@@ -6,7 +6,14 @@
 
 ---
 
-## 2026-12-20 Phase 1.1 前端四轮导航/弹窗副作用整改与综合脚本稳定化复测（`frontend-phase11`，待 Codex 最终独立复核）
+## 2026-12-20 Phase 1.1 前端五轮新增设备弹窗互斥闭环（方案 A+）与综合脚本加固（`frontend-phase11`，待 Codex 最终独立复核）
+
+基于 `frontend-phase11@637579b` 针对 Codex 独立终审复核单（`archive/temp/phase11_reaudit_637579bf_01/独立终审复核单.md`）唯一产品回派范围与测试脚本稳定性问题，按赤鸢兄与 Codex 交叉确认的**方案 A+ 最小闭环**完成精准整改，详见 [REPORT_PHASE11_FRONTEND_20261219](docs/REPORT_PHASE11_FRONTEND_20261219.md) 第十章。本轮仅改动 `static/js/hub_cloud.js`、`templates/index.html`、`static/css/smartlamp.css` 及两份文档，未改动 `static/js/smartlamp.js`、后端、3D 桥接、协议、固件或任何历史实证目录，暂未合入 `main`、未推送、未部署。
+
+- `static/js/hub_cloud.js`、`templates/index.html`、`static/css/smartlamp.css`：引入独立 `addModalSeq` / `addSubmitSeq` / `rotateTokenSeq` 序号与互斥状态机；顶栏 `#hubAddDeviceBtn` 与卡片 `.hub-add-card` 双入口打开均立即取消旧导航；创建及重置令牌在途期间锁定防重提/防普通关闭/防 `Escape` 关闭/防跨入口覆盖与共用展示区踩踏；超时不永久锁死，自动解锁关闭并先拉取 `/api/state?v=2` 核实服务端设备状态（已建禁重提引导重置令牌 / 未建解锁 / 核实失败诚实提示先核实列表）；成功后清晰展示设备归属（名称+ID+签发来源）与纯净一次性 `config.py`，须复制或勾选确认已保存后方可关闭；登出 / 401 / 停机清理优先级最高，同步销毁计时器并强制清密关窗。
+- 实证留档：保留全部历史实证目录未动；新建独立隔离实证目录 `archive/temp/phase11_rework4_verify_20261220/`（导出 146 项跟踪文件至 `work/` 并与最终提交逐字节一致，已清除全部 22 份 `profile_*` 与 22 份 `runtime_*` 且清除前转储计数全 `0`），12 份原样复核脚本 SHA256 一致（`copied_files_sha256.json`）：原样 `add_gate.cjs nav` exit 0；原样并发脚本 `add_gate.cjs order` 与 `add_handlers.cjs` 按方案 A+ 互斥策略实测 exit 1 并原样保留日志；新增独立方案 A+ 互斥门禁 `add_mutex_handlers.cjs` 与 `add_mutex_gate.cjs` 双 exit 0（覆盖双入口取消导航、创建锁/归属/确认保存关闭/后续正常创建、超时核实三路径、重置令牌互斥、401/登出最高优先级清理与正常 3D 入口）；9 份原样回归门禁 9/9 首跑 exit 0；加固版 `rework_verify.cjs`（311/311 原断言保留，修复 `CDPConn` 事件等待器与 6 处导航协调器杜绝未捕获 rejection 绕开清理）本机连续 3 轮全 exit 0（3/3 优雅退出 `code=0`、`0` 份 `.dmp`）；`git diff --check`、5 份 `node --check`、`check_project.py`、`pytest` 134 passed + 11 subtests、`unittest` 55 OK 全绿。
+
+## 2026-12-20 Phase 1.1 前端四轮导航/弹窗副作用整改与综合脚本稳定化复测（`frontend-phase11`，已被五轮整改接续）
 
 基于 `frontend-phase11@0c06975` 针对 Codex 第二轮独立终审复核单（`archive/temp/phase11_reaudit_0c069753_01/独立终审复核单.md`）唯一回派的旧选灯迟到导航/弹窗副作用问题及 `rework_verify.cjs` 稳定性问题完成限定范围精准整改，详见 [REPORT_PHASE11_FRONTEND_20261219](docs/REPORT_PHASE11_FRONTEND_20261219.md) 第九章。本轮仅改动 `static/js/smartlamp.js`、`static/js/hub_cloud.js` 及两份文档，未改动后端接口/协议、3D 桥接、固件、防误触阈值或历史实证目录，暂未合入 `main`、未推送、未部署。
 
@@ -198,8 +205,9 @@ SmartLamp/
 | `archive/backups/SmartLamp_before_phase11_backend_20261219.zip` | Phase 1.1 后端改前 142 个 Git 跟踪文件（`09b41ee9...`，本轮按双留存规则轮转归档） | **已归档** | 自动/规范轮转 |
 | `archive/backups/SmartLamp_before_phase11_frontend_20261219.zip` | Phase 1.1 前端改前 `b373609` 全量跟踪文件归档（SHA256 `A09784C5...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
 | `archive/backups/SmartLamp_before_phase11_rework_4fa73df_20261219.zip` | Phase 1.1 二轮返工改前 `4fa73df` 全量跟踪文件归档（SHA256 `81BEBFB6...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
-| `backups/SmartLamp_before_phase11_rework2_c1bc170_20261220.zip` | Phase 1.1 三轮交错时序整改改前 `c1bc170` 全量跟踪文件归档（SHA256 `BDB32909...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
-| `backups/SmartLamp_before_phase11_rework3_0c06975_20261220.zip` | Phase 1.1 四轮导航与弹窗副作用整改改前 `0c06975` 全量跟踪文件归档（SHA256 `A682C813...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `archive/backups/SmartLamp_before_phase11_rework2_c1bc170_20261220.zip` | Phase 1.1 三轮交错时序整改改前 `c1bc170` 全量跟踪文件归档（SHA256 `BDB32909...`，本轮按双留存规则轮转归档） | **已归档** | 朱鸢兄 |
+| `backups/SmartLamp_before_phase11_rework3_0c06975_20261220.zip` | Phase 1.1 四轮导航与弹窗副作用整改改前 `0c06975` 全量跟踪文件归档（SHA256 `A682C813...`，最近第 2 新） | **保留（限额 2 份内）** | 朱鸢兄 |
+| `backups/SmartLamp_before_phase11_rework4_637579b_20261220.zip` | Phase 1.1 五轮新增弹窗方案 A+ 互斥整改改前 `637579b` 全量跟踪文件归档（SHA256 `55BE6D3E...`，最新第 1 新） | **保留（限额 2 份内）** | 朱鸢兄 |
 | `archive/backups/README.md` | 历史备份归档区说明文档 | 现行目录 | - |
 | `archive/backups/SmartLamp_before_v25_cloud_hub_20261203.zip` | 2026-12-03 v2.5 云端反向长连接与 Logitech G HUB 双形态升级前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |
 | `archive/backups/SmartLamp_before_skystar_pin_freeze_20261202.zip` | 2026-12-02 切换立创·天空星 VET6/VGT6 零冲突冻结引脚前完整备份（已按“仅留最近 2 次”规则轮转归档至此） | **已归档** | - |

@@ -238,7 +238,7 @@
   - 新增 `navActionSeq` 与 `actionModalSeq` 双令牌和 `snapshotDevice()` 快照工具；`openActionModal`、`closeActionModal(expectedModalSeq)`、`clearSensitiveUi` 以及顶栏 `#navHubBtn`/`#navControlBtn` 均推进令牌取消在途导航意图，并在关闭弹窗时按归属序号定向关闭且清空 `selectedActionDevice`。
   - `selectDevice()` 消费 `finishDeviceSwitch()` 的结构化结果：对 `stale` 静默返回（`errorMessage: null`，不抛错不弹旧 `toast`）；在途断网或停机阻断导航；无 `state` 兜底等待 `revalidatePromise` 并复核权威目标与可写态；未过期 409/5xx/网络失败继续触发重校准。
   - 新增统一入口 `runDeviceNavigation(device, action, { fromModal, modalSeq })`：点击瞬间固定目标设备快照与操作/弹窗令牌，仅当仍属最新操作、弹窗归属一致、`status === "committed"`、目标与提交后 `committedEpoch` 一致且处于已确认可写状态时，才执行 3D 跳转、切控制视图或关闭当前弹窗；旧成功与旧失败均不覆盖新弹窗、新 `toast`、控制反馈条与设备配置展示。
-  - 同步将弹窗内的重命名（`#actionRenameBtn`）、重置令牌（`#actionRotateTokenBtn`）、删除（`#actionDeleteBtn`）以及新增设备（`#addDeviceForm`）的跨 `await` 调用改为点击瞬间快照目标设备，按 `modalSeq` 定向关弹窗并在渲染前校验停机/切灯/代际状态，消除旧弹窗操作误关新弹窗或污染配置展示的风险。
+  - 同步将设备操作弹窗内的重命名（`#actionRenameBtn`）、重置令牌（`#actionRotateTokenBtn`）、删除（`#actionDeleteBtn`）的跨 `await` 调用改为点击瞬间快照目标设备，按 `modalSeq` 定向关弹窗并在渲染前校验停机/切灯/代际状态。（**更正**：本轮仅对 `#addDeviceForm` 的后续状态刷新做了 `epoch` 守卫，未将 `#addDeviceModal` / `#addDeviceForm` 本身纳入窗口/请求归属与取消旧导航校验，该遗漏已按 Codex 独立复核单在第十章完整补齐。）
 
 ### 2. Edge 60s 崩溃根因对照与综合脚本稳定化（严格区分已证实事实与待验证归因）
 
@@ -278,3 +278,67 @@
    - `unittest discover -s tests -q`：**`Ran 55 tests in 3.600s / OK`**（exit 0，`unittest.log`）
    - `backups/` 双留存轮转：较旧 `SmartLamp_before_phase11_rework_4fa73df_20261219.zip` 已移入 `archive/backups/`，`backups/` 现保留 `SmartLamp_before_phase11_rework2_c1bc170_20261220.zip` 与本轮基线 `SmartLamp_before_phase11_rework3_0c06975_20261220.zip`（SHA256：`A682C81394F755852E261728E640A7AE1672086AC7AF922DC236488629510C22`）。
    - 仍不涵盖实物上电联调、真人摄像头误报率、公网通知与长时多小时底层 WASM 内存压测；已提交至 `frontend-phase11`，暂不合入 `main`、不推送、不部署，移交 Codex 最终独立复核。
+
+---
+
+## 十、Phase 1.1 五轮新增设备弹窗互斥闭环（方案 A+）与综合脚本导航清理加固实证（基于 `637579b`）
+
+针对 Codex 对 `frontend-phase11@637579b` 独立终审复核单（`archive/temp/phase11_reaudit_637579bf_01/独立终审复核单.md`）唯一定向回派的产品范围（新增设备弹窗的异步操作归属）及独立测试脚本稳定性问题，经赤鸢兄与 Codex 交叉拍板采用**方案 A+（最小闭环、不引入待领取配置队列）**，本轮严格限定仅改动前端领地 `static/js/hub_cloud.js`、`templates/index.html`、`static/css/smartlamp.css`（及本报告与 `WORKSPACE_MAP.md`），未改动 `static/js/smartlamp.js`、后端、3D 桥接、通信协议、固件、防误触阈值或任何历史实证目录。
+
+### 1. 产品源码最小闭环改动摘要（方案 A+）
+
+- **`static/js/hub_cloud.js`**：
+  - **独立序号与双入口取消旧导航**：引入独立的 `addModalSeq`、`addSubmitSeq`、`rotateTokenSeq` 及状态机 `addModalState`（`"closed" | "form" | "submitting" | "verifying" | "token"`）与 `activeAddSubmit` / `activeTokenDisplay` / `activeRotateOp`；顶栏 `#hubAddDeviceBtn` 与卡片 `.hub-add-card` 两个新增入口打开时均立即调用 `cancelPendingNavigation()`，取消任何在途选灯/3D 导航意图。
+  - **创建期间互斥锁、防重提与超时核实解锁**：提交期间锁定表单输入、禁用 `#submitAddDeviceBtn` 与 `#closeAddDeviceBtn`，阻止重复提交、普通关闭、`Escape` 关闭、跨入口重开、切换设备操作弹窗与触发选灯导航，并提供清晰等待提示；引入有界请求超时（默认 `15000 ms`，受控测试可通过只读覆盖缩短验证），超时绝不永久锁死——立即解锁关闭并转入 `verifying` 主动拉取 `/api/state?v=2` 核实服务端设备状态：
+    - 核实到设备已在服务端创建成功：明确提示前往该设备菜单执行「重置 ESP32 连接令牌」，锁定重复提交直到修改表单或关闭重开；
+    - 核实确认尚未创建：解锁表单与提交按钮允许重试或关闭；
+    - 核实亦失败（结果仍未知）：解除关闭锁定并诚实提示先核实设备中心列表再决定是否重试；
+    - 所有在途/超时后的迟到成功或失败响应均经 `addModalSeq` + `addSubmitSeq` + `settled` 校验，绝不覆写新窗口、草稿或提示。
+  - **设备归属展示与确认保存后关闭**：新增设备与重置令牌展示一次性 `config.py` 片段时，保持 `#esp32SnippetPre` 文本纯净不变，同时在 `#tokenResultMeta` 明确显示 `归属设备：<名称>（ID: <id>） · <新增设备签发/重置连接令牌>` 并动态切换弹窗标题；未点击「一键复制」或勾选 `#confirmTokenSavedCheckbox` 确认保存前，阻止 `#doneTokenBtn`、`#closeAddDeviceBtn`、`Escape` 误关及跨入口覆盖，确认保存后关闭并清空明文。
+  - **重置令牌与新增设备共用展示区互斥**：`#actionRotateTokenBtn` 在途期间锁定 `#deviceActionModal` 关闭/重开/重复点击及其他操作按钮，阻止打开 `#addDeviceModal`；成功时关闭操作弹窗、推进 `addModalSeq` 并切入带明确归属的令牌展示与确认保存闭环；超时不永久锁死并核实当前设备状态；新增提交或未确认令牌展示期间同样阻止打开 `#deviceActionModal` 或发起重置令牌。
+  - **登出 / 401 / 停机清理最高优先级**：`clearSensitiveUi()`（及 `#logoutBtn` 点击首行同步触发、`smartlamp:auth-required` 事件）无条件取消全部超时计时器、推进全部序号、清除所有锁与明文 DOM、关闭业务弹窗，绝不受提交锁或未确认保存阻拦；登出/401 后越过超时阈值仍严格 **0 核实请求**、迟到响应 **0 副作用**。
+- **`templates/index.html`、`static/css/smartlamp.css`**：仅在 `#addDeviceForm`、`#tokenResultBox` 和 `#deviceActionModal` 内增补 `#addDeviceStatusText`、`#tokenResultMeta`、`#confirmTokenSavedCheckbox`、`#tokenResultHint`、`#actionModalStatusText` 及配套深炭暖光样式，零多余业务模块。
+
+### 2. 新增弹窗原样复核脚本与独立方案 A+ 互斥实证对照
+
+隔离实证目录：`archive/temp/phase11_rework4_verify_20261220/`（12 份原样复核脚本 `live_server_harness.py`、`add_gate.cjs`、`add_handlers.cjs`、`navigation_gate.cjs`、`navigation_normal.cjs`、`gate.cjs`、`sequence.cjs`、`confirm.cjs`、`expanded.cjs`、`valid_r2_r3.cjs`、`fixed_orig_r1.cjs`、`fixed_orig_r2_r3.cjs` 均逐字节复制自 `phase11_reaudit_637579bf_01`，SHA256 12/12 一致，见 `copied_files_sha256.json`）。
+
+| 脚本与命令 | 实测退出码 | 实证结果说明 |
+| :--- | :---: | :--- |
+| `node add_gate.cjs nav`（原样复核脚本） | **exit 0** | 放行迟到 `lamp-b/select` 响应后仍停留在 `/`、新增窗口与表单草稿 `Demo-B` 完好、仅 1 次 `/api/devices/lamp-b/select`、双灯 0 指令、0 JS 异常（见 `add_nav.json`、`screenshots/nav_after.png`） |
+| `node add_gate.cjs order`（原样并发脚本，按实测保留） | **exit 1** | 因方案 A+ 明确在 Demo-A 创建在途期间阻止普通关闭与发起并发提交 Demo-B，脚本等待 `DEMO-ONLY: Demo-B` 超时按实际行为失败，**未将其认定为通过**，完整保留 `add_gate_order.log` |
+| `node add_handlers.cjs`（原样并发处理器脚本，按实测保留） | **exit 1** | 零运行异常，在断言 `before.display === 'DEMO-ONLY: Demo-B'` 处实际得到 `''`，证明 Demo-A 挂起期间并发关闭重开提交 Demo-B 已被阻止，完整保留 `add_handlers.log` |
+| `node add_mutex_handlers.cjs`（新增方案 A+ 独立处理器回归） | **exit 0** | 零网络交叉验证顶栏/卡片双入口取消旧 3D 导航、创建在途阻止重复提交/关闭/Esc/重开/切操作弹窗、首份归属可见与确认保存后关闭、后续正常创建 Demo-B、超时核实三路径（已创建/未创建/核实失败）与迟到旧响应零副作用、重置令牌全互斥及 401/登出最高优先级清理（401 后核实请求 = `0`） |
+| `node add_mutex_gate.cjs`（新增方案 A+ 真实 Edge 端到端互斥门禁） | **exit 0** | 真实 Headless Edge + 本地 Flask + 双虚拟灯全通过 7 大场景：顶栏与卡片双入口取消旧 3D 导航；创建锁定全阻止 + 真实 HTTP 201 签发归属展示（`书房一号新灯 / lamp-mutex-1`）+ 未确认保存阻止误关 + 勾选确认后关闭并刷新卡片 + 后续正常创建 `卧室二号新灯 / lamp-mutex-2`；超时核实三路径（真实后端已建 `lamp-timeout-exists` 提示重置令牌禁重提 / 未建解锁 / 核实 503 解锁不锁死）；重置 `lamp-b` 令牌全程互斥、归属切换与超时核实解锁；提交中 401 最高优先级清密（`stateCallsAfter401=0`）与未确认令牌态主动登出强制清密；正常 3D 入口进入 `/3d/?device_id=lamp-b&preset=pcb_compact`；全程双灯 0 指令、0 JS 异常（见 `add_mutex_gate.json` 与 `mutex_screenshots/`） |
+
+### 3. 综合脚本 `rework_verify.cjs` 导航/清理加固与连续三轮完整实证
+
+- **仅修测试夹具（零删减原 311 条 `assert.` 断言、未放宽业务时限）**：
+  - `CDPConn` 新增 `eventWaiters` 集合与可取消 `createEventWaiter()`，`failAll()` / `close()` / 显式取消立即清除监听器与计时器；
+  - 新增统一协调函数 `navigateAndWaitLoad()` 与 `runActionAndWaitLoad()`，替换全部 6 处裸 `once + await send`（`login`、`freshTab`、`B.tabB`、`C.wasm`、`C.wasm.tabBBlank`、`NavModal.4.3d`），立即合并处理导航 RPC 与 `Page.loadEventFired` 的成功/失败，消除未捕获 Promise rejection 绕开 `finally` 的根因，并逐次记录导航阶段统计与详细 `[CLEANUP]` 进程退出/清理摘要；同时将 `harnessProc` 启动等待纳入 `try ... finally` 保护。
+- **本机连续三轮完整实测（3/3 全部一次 exit 0，见 `matrix.status`）**：
+  - **Run 1**（`rework_verify_run1.json` / `rework_verify_run1.log`）：**exit 0**，耗时 `141.06s`，53/53 导航阶段记录完整，遥测保活 285 帧 0 错，双回合真 WASM `3156 ms / 556 ms`，`edgePid=5072` `graceful_browser_close` 退出 `code=0`，Crashpad `0` 份 `.dmp`，双标签 0 异常；
+  - **Run 2**（`rework_verify_run2.json` / `rework_verify_run2.log`）：**exit 0**，耗时 `140.87s`，53/53 导航阶段记录完整，遥测保活 285 帧 0 错，双回合真 WASM `3188 ms / 546 ms`，`edgePid=49520` `graceful_browser_close` 退出 `code=0`，Crashpad `0` 份 `.dmp`，双标签 0 异常；
+  - **Run 3**（`rework_verify_run3.json` / `rework_verify_run3.log`）：**exit 0**，耗时 `141.94s`，53/53 导航阶段记录完整，遥测保活 287 帧 0 错，双回合真 WASM `3016 ms / 599 ms`，`edgePid=15704` `graceful_browser_close` 退出 `code=0`，Crashpad `0` 份 `.dmp`，双标签 0 异常。
+- **客观环境声明**：本机在受限工具沙箱内实测 Headless Edge 渲染器启动受阻于 `CDP timeout on Page.enable`（因此全部浏览器验证在本机桌面非沙箱模式下完成）；受限沙箱环境内 Edge 首次导航偶发停住及独立三连稳定性仍需由 Codex 在其独立沙箱内复跑新版 `rework_verify.cjs` 最终确认，本轮已确保任何导航失败/超时 100% 走入清理并输出完整诊断阶段。
+
+### 4. 原样回归门禁、静态检查、后端基线与交付卫生
+
+1. **9 份原样回归门禁（9/9 全部首跑 exit 0，见 `gates.status`）**：
+   - `node navigation_gate.cjs` / `node navigation_normal.cjs`：**双 exit 0**（竞态停 `/` 仅 2 次 select，正常 3D 确认 `lamp-b`，双灯 0 指令）
+   - `node gate.cjs` / `node sequence.cjs`：**双 exit 0**（`failed = { staleUploadLostRetry: false, offlineUnlocked: false, stuckAfterOnline: false }`）
+   - `node confirm.cjs`：**exit 0**（`unexpected = [false, false, false, false, false]`）
+   - `node expanded.cjs`：**exit 0**（14/14 跨标签旧目标 409 零误写，3D `mismatch` 只读，0 JS 异常）
+   - `node valid_r2_r3.cjs`：**exit 0**（0/180/500 ms 落盘 JPEG 红占比 `0.9902 / 0.9899 / 0.9899`、蓝占比 `0`，真实离线 WASM 5 帧）
+   - `node fixed_orig_r1.cjs` / `node fixed_orig_r2_r3.cjs`：**双 exit 0**
+2. **静态检查与后端全量回归（均在隔离 `work/` 执行）**：
+   - `git diff --check`：**exit 0**（`git_diff_check.log`）
+   - 5 份 `node --check`：**5/5 exit 0**（`node_checks.log`）
+   - `scripts/check_project.py`：**exit 0**（`check_project.log`，无串口，`demo_mode` 可用）
+   - `pytest -p no:cacheprovider --tb=short -q -W error::pytest.PytestUnhandledThreadExceptionWarning`：**`134 passed, 11 subtests passed in 17.09s`**（exit 0，`pytest.log`）
+   - `unittest discover -s tests -q`：**`Ran 55 tests in 3.601s / OK`**（exit 0，`unittest.log`）
+3. **备份双留存与交付目录卫生**：
+   - 较旧 `SmartLamp_before_phase11_rework2_c1bc170_20261220.zip` 已按军规轮转移入 `archive/backups/`；`backups/` 现严格保留最近 2 份：
+     1. `backups/SmartLamp_before_phase11_rework3_0c06975_20261220.zip`
+     2. `backups/SmartLamp_before_phase11_rework4_637579b_20261220.zip`（SHA256：`55BE6D3EF2946CDDF1C45BFFEED5121C36E01B50FF80A4E63C12EEC71034AA4D`）
+   - 隔离目录 `archive/temp/phase11_rework4_verify_20261220/` 已清除全部 22 份 `profile_*` 与 22 份 `runtime_*`（清除前审计转储总计 `0` 份 `.dmp`，见 `cleanup_and_dump_audit.json`），仅保留脚本、日志、JSON 实证与测试截图，无 profile、运行时配置或转储残留；不合入 `main`、不推送、不部署，移交 Codex 最终复核。
