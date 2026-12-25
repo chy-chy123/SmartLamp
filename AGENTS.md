@@ -1,21 +1,24 @@
 # SmartLamp 多 Agent 协同工程军规（AGENTS.md）
 
-> **正式项目名称**：《基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统设计》（SmartLamp v2.0）
-> **必读基准**：开工前必须先阅读 `WORKSPACE_MAP.md`、`docs/V2_系统架构与协议冻结.md`、`docs/V2_硬件架构与完整BOM清单.md`、`docs/TASK_BOARD.md`。
+> **正式项目名称**：《基于 STM32 的视觉手势交互与恒照度自适应护眼台灯系统设计》（SmartLamp v2.5）
+> **必读基准**：开工前必须先阅读 `WORKSPACE_MAP.md`、`docs/README.md`、`docs/V2_系统架构与协议冻结.md`、`docs/V2.5_云端多设备与G_HUB架构冻结.md`、`docs/V2_硬件架构与完整BOM清单.md`、`docs/TASK_BOARD.md`。
 
 ---
 
 ## 一、团队分工与文件领地（严禁越界打架）
 
-| 角色 | 职责定位 | Git 工作分支 | 专属可写领地 | 禁区（严禁修改） |
+| 角色 | 职责定位 | Git 工作分支 / Orca 工作树 | 专属可写领地 | 禁区（严禁修改） |
 | :--- | :--- | :--- | :--- | :--- |
-| **朱鸢兄 (Antigravity)** | 技术总监 + 前端主程 + 验收把关官 | `frontend` / `main` | 顶层架构文档、`templates/`、`static/`、`hardware/3d_viewer/` 等全部前端资产、全库 Code Review 与终审合流 | 日常开发与修 Bug 仅直接改前端；保留全局权限仅用于合流与终审验收，后端/固件/部署类开发与修 Bug 须派发工单交由 Codex 执行 |
-| **Codex (GPT)** | 后端 / 嵌入式 / 部署主力 | `backend` | `app.py`、`wsgi.py`、`backend/`、`deploy/`、`desktop/`、`scripts/virtual_lamp_client.py`、`firmware/stm32f407_hal/`、`firmware/esp32*/`、`tests/` 及所有新增后端侧模块 | **严禁改动 `templates/`、`static/`、`hardware/3d_viewer/` 前端文件**；严禁私自改接口字段 |
-| **AWS Quick** *(阶段性小弟)* | 初版前后端脚手架 + 后续工程/文档杂活 | `assistant` | 初期按保姆级工单快速产出前后端初版并交接给 `backend` / `frontend`；交接后专注环境配置、`scripts/`、文档与采购杂活 | 交接后严禁擅自覆盖 `frontend` / `backend` 主线成果 |
-| **DSH / WorkBuddy** *(常驻小弟)* | 轻量工程任务 / 文档采购运维杂活 | `assistant` | `tests/__init__.py`、`.gitignore`、`scripts/`、`.venv` 及指定非代码文档 | 严禁重构核心业务逻辑与前端代码 |
+| **朱鸢兄 (Antigravity / Gemini)** | 技术总监 + 前端主程 + 验收把关官 | `frontend` / `chy-chy123/前端`（Orca `前端`） / `main` | 顶层架构与冻结文档（`AGENTS.md`、`WORKSPACE_MAP.md`、`README.md`、`docs/README.md`、`docs/V2*.md`）、`templates/`、`static/`、`hardware/3d_viewer/`、`hardware/openscad/` 等全部前端与 3D 资产、全库 Code Review 与终审合流 | 日常开发与修 Bug 仅直接改前端；保留全局权限仅用于合流与终审验收，后端/固件/部署类开发与修 Bug 须派发工单或直接对话交由后端角色执行 |
+| **Codex (GPT)** | 后端 / 嵌入式 / 部署 / 测试主力 | `backend` / `chy-chy123/后端`（Orca `后端`） | `app.py`、`wsgi.py`、`backend/`、`deploy/`、`desktop/`、`scripts/virtual_lamp_client.py`、`firmware/stm32f407_hal/`、`firmware/esp32*/`、`tests/` 及所有新增后端侧模块 | **严禁改动 `templates/`、`static/`、`hardware/3d_viewer/` 前端文件**；严禁私自改冻结接口字段 |
+| **辅助 / 工程小弟** *(AWS Quick / DSH / WorkBuddy)* | 轻量工程支撑 / 文档采购与运维杂活 | `assistant` / `chy-chy123/小弟`（Orca `小弟`） | `scripts/check_project.py`、`config/`、`.gitignore`、`tests/__init__.py`、`.venv` 及指定的非核心说明/采购/答辩辅助文档 | 严禁重构前后端与固件核心业务逻辑，严禁覆盖 `前端` / `后端` 主线成果 |
 
-> **司令部多 Agent 协同闭环**：前期由 `assistant`（小弟）按工单打好地基与脚手架 → 地基稳固后升级至**双大哥分线并行主攻**：凡新增或存量的前端任务/Bug 归 **朱鸢兄**（`frontend`），凡新增或存量的后端/部署/桌面代理/固件任务/Bug 一律扔给 **Codex**（`backend`），小弟退回专攻外围杂活 → 双大哥完工后统一由 **朱鸢兄** 收口合流回 `main` 做全链路实证验收；验收若再查出缺陷，仍按前后端领地回派对应大哥整改，直至全绿闭环。
-> 人类负责人：**赤鸢兄**（一切高风险操作、跨工作区修改与最终方向拍板的最高决策者）。
+> **司令部与 Orca 多机器人协同闭环**：
+> - 每个机器人固定工作在对应的独立工作树中（`前端`、`后端`、`小弟` 物理隔离），严禁跨领地直接改对方文件。
+> - 凡前端页面、样式、交互、3D 视图相关任务/Bug 归**前端机器人**；凡后端接口、网关、状态机、桌面代理、部署脚本、嵌入式固件与单测任务/Bug 归**后端机器人**；外围自检脚本、环境与非核心文档杂活归**辅助机器人**。
+> - 涉及跨端接口或状态契约调整时，必须先在机器人间按 `docs/V2_系统架构与协议冻结.md` 与 `docs/V2.5_云端多设备与G_HUB架构冻结.md` 核对达成一致后再动工；单边完工后须附真实测试命令输出交由总验收官复核并统一收口合流回 `main`。
+> - 私有教务材料目录 `local_docs/` 已被 `.gitignore` 屏蔽，任何角色均严禁强行添加或推送该目录下的私有文档。
+> - 人类负责人：**赤鸢兄**（一切高风险操作、跨工作区修改与最终方向拍板的最高决策者）。
 
 ---
 
